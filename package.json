@@ -2,7 +2,7 @@
   "name": "ignis-glacies-absheron",
   "private": true,
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "format": "prettier --write src tools tests vite.config.ts tsconfig.json package.json index.html",
@@ -14,10 +14,15 @@
     "test:menu": "node tools/check-menu.mjs",
     "test:portable": "node tools/check-portable.mjs",
     "test:browser": "node tools/check-browser.mjs",
+    "test:v2": "node tools/check-v2.mjs",
+    "test:touch": "node tools/check-touch.mjs",
+    "test:race": "node tools/check-race.mjs",
+    "benchmark:flight": "node tools/flight-profile.mjs",
     "benchmark": "node tools/benchmark.mjs",
     "architecture": "node tools/architecture.mjs",
+    "combustion": "node tools/combustion.mjs && node tools/combustion.mjs --gl --inn",
     "portable": "node tools/portable.mjs",
-    "verify": "npm run format:check && npm test && npm run build && npm run test:menu && npm run test:browser && npm run test:browser -- --webgl && npm run test:portable"
+    "verify": "npm run format:check && npm test && npm run build && npm run test:menu && npm run test:touch && npm run test:browser && npm run test:browser -- --webgl && npm run test:v2 && npm run test:v2 -- --webgl && npm run test:race && npm run test:race -- --webgl && npm run test:portable && npm run test:portable -- --webgl"
   },
   "dependencies": {
     "@fontsource/cinzel": "^5.2.0",

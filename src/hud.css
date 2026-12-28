@@ -148,8 +148,10 @@
   font-size: 12px;
 }
 #notice {
-  left: 50%;
-  top: 15%;
+  left: 55%;
+  top: 3.3vh;
+  width: min(48vw, 560px);
+  justify-content: center;
   transform: translate(-50%, 0);
   font: 400 19px var(--serif);
   padding: 5px 42px;
@@ -176,11 +178,45 @@
 #alt {
   font-size: 20px;
 }
-.velocity svg {
-  width: 23px;
-  height: 23px;
-  transform: rotate(45deg);
+.bearing {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 5px;
+  background: #101622aa;
+  border: 1px solid #efc48399;
+  border-radius: 50%;
   color: var(--gold);
+}
+.bearing:before {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  top: -2.5px;
+  transform: rotate(45deg);
+}
+#heading {
+  display: grid;
+  place-items: center;
+}
+#heading svg {
+  width: 19px;
+  height: 19px;
+  fill: #dc9a4e55;
+}
+#tailwind:not([hidden]) {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  color: #aeeaf7;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }
 .shortcuts {
   bottom: 3.1vh;
@@ -259,6 +295,64 @@
   inset: 0;
   background: radial-gradient(ellipse, transparent 36%, #b1230bcc);
   opacity: 0;
+}
+#toggle-pins {
+  border-radius: 24px;
+  padding: 0 11px;
+  gap: 7px;
+}
+#toggle-pins[aria-pressed='true'] {
+  border-color: #f9cf80a6;
+}
+#toggle-pins[aria-pressed='false'] svg {
+  color: #ccc;
+}
+.map-zoom {
+  position: absolute;
+  right: 2.8vw;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  border: 1px solid var(--line);
+  background: #09141fcc;
+  border-radius: 26px;
+  overflow: hidden;
+}
+.map-zoom button + button {
+  border-top: 1px solid var(--line);
+}
+/* Tint the strokes directly. Filtering a clipped button forces the browser
+   to compile extra raster passes when the map reaches its zoom limit. */
+.map-zoom button:disabled {
+  opacity: 1;
+  filter: none;
+  cursor: default;
+  border-color: #958c7e3b;
+}
+.map-zoom button:disabled svg {
+  color: #d3c8b775;
+}
+.map-zoom button:enabled:hover,
+#toggle-pins:hover {
+  background: #704324cc;
+}
+.map-zoom svg {
+  width: 19px;
+  height: 19px;
+}
+.relief .map-actions {
+  visibility: hidden;
+}
+@media (max-width: 520px) {
+  #toggle-pins kbd {
+    display: none;
+  }
+  .map-title {
+    max-width: calc(94vw - 106px);
+  }
+  .map-zoom {
+    right: 1vw;
+  }
 }
 .map-title {
   top: 4vh;
@@ -399,14 +493,16 @@
   pointer-events: none;
 }
 @media (max-height: 620px) {
-  .pin:not(.selected):not(.objective) b {
-    display: none;
-  }
   .map-title h2 {
     font-size: 20px;
   }
 }
 .pin {
+  --radius: 19px;
+  height: calc(2 * var(--radius));
+  width: calc(2 * var(--radius));
+  min-width: 0;
+  min-height: 0;
   white-space: nowrap;
   flex-direction: column;
   gap: 3px;
@@ -417,8 +513,8 @@
 .pin i {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   transform: rotate(45deg);
   border: 1px solid #e9c580;
   background: #181b23;
@@ -427,10 +523,56 @@
   transform: rotate(-45deg);
 }
 .pin b {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
   padding: 2px 6px;
   background: #16161ac7;
   white-space: nowrap;
   font-weight: 500;
+}
+.pin[data-label='top'] b {
+  top: auto;
+  bottom: calc(100% + 3px);
+}
+.pin[data-label='none'] b {
+  visibility: hidden;
+}
+#pins .pin:is(:hover, :focus-visible) {
+  z-index: 5;
+}
+#pins .pin:is(:hover, :focus-visible) b {
+  visibility: inherit;
+  background: #141c23;
+  color: #ffe6aa;
+}
+.pin[data-site='sea'] i,
+.pin[data-site='boyukshor'] i,
+.pin[data-site='masazir'] i,
+.pin[data-site='shah'] i {
+  background: #14303e;
+}
+.pin[data-site='sea'] svg,
+.pin[data-site='boyukshor'] svg,
+.pin[data-site='masazir'] svg,
+.pin[data-site='shah'] svg {
+  color: #bdeaf4;
+}
+@media (max-height: 619px), (max-width: 819px) {
+  .pin {
+    --radius: 15px;
+    font-size: 11px;
+  }
+  .pin i {
+    width: 21px;
+    height: 21px;
+  }
+  .pin i svg {
+    width: 15px;
+    height: 15px;
+  }
 }
 .pin.objective i {
   background: #943919;
@@ -487,6 +629,10 @@
   display: none;
 }
 @media (max-width: 1120px) {
+  #notice {
+    padding: 5px 20px;
+    font-size: 16px;
+  }
   .shortcuts {
     gap: 8px;
   }
@@ -498,6 +644,21 @@
   }
   .objective-line {
     width: 42vw;
+  }
+}
+@media (max-height: 520px) and (pointer: coarse) {
+  .hud .objective-line {
+    top: 3vh;
+    right: calc(3vw + 110px);
+    max-width: calc(100vw - 340px);
+    padding: 4px 12px;
+    gap: 0;
+  }
+  .hud .objective-line #story {
+    display: none;
+  }
+  .hud #notice {
+    top: calc(3vh + 68px);
   }
 }
 @media (max-width: 820px) {
@@ -544,16 +705,7 @@
     width: 173px;
     font-size: 14px;
   }
-  .pin {
-    font-size: 11px;
-  }
-  .pin i {
-    width: 22px;
-    height: 22px;
-  }
-  .pin:not(.selected):not(.objective) b {
-    display: none;
-  }
+
   .shortcuts {
     display: none;
   }
@@ -562,10 +714,18 @@
   }
   #notice {
     font-size: 14px;
-    top: 23vh;
+    padding: 5px 16px;
+    width: 90vw;
+    left: 50%;
+    top: auto;
+    bottom: calc(12vh + 54px);
   }
 }
 @media (pointer: coarse) {
+  #notice {
+    bottom: auto;
+    top: calc(3vh + 154px);
+  }
   .touchpad,
   .touchact,
   .touch-mode {
@@ -578,7 +738,8 @@
   .touchpad {
     left: 3vw;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, 44px);
+    grid-template-rows: repeat(2, 44px);
   }
   .touchpad button:first-child {
     grid-column: 2;
@@ -587,6 +748,22 @@
   .touchpad button:nth-child(2) {
     grid-column: 1;
     grid-row: 2;
+  }
+  .touchpad button:nth-child(3) {
+    grid-area: 2/2;
+  }
+  .touchpad button:nth-child(4) {
+    grid-area: 2/3;
+  }
+  .touchact [data-held='KeyR'] {
+    background: #6d2c14d9;
+    color: #ffd39b;
+    border-color: #f3b560;
+  }
+  .touchact [data-held='KeyR'].cold {
+    background: #123c62d9;
+    color: #c1edff;
+    border-color: #73cffa;
   }
   .touchact {
     right: 3vw;
@@ -616,12 +793,41 @@
   .context {
     bottom: calc(3vh + 60px);
   }
-  @media (max-width: 675px) {
-    .touch-mode {
-      bottom: calc(3vh + 156px);
+  @media (max-width: 636px) and (min-height: 501px) {
+    .touchpad,
+    .touchact {
+      bottom: calc(3vh + 52px);
+    }
+    .velocity {
+      bottom: calc(3vh + 149px);
     }
     .context {
-      bottom: calc(3vh + 211px);
+      bottom: calc(3vh + 187px);
     }
   }
+  @media (max-width: 636px) and (max-height: 500px) {
+    .touch-mode {
+      display: grid;
+      grid-template-columns: repeat(3, 44px);
+    }
+    .context {
+      bottom: calc(3vh + 99px);
+    }
+  }
+}
+.hud.walking [data-game='KeyE'],
+.hud.walking .touchact [data-held='KeyR'],
+.hud.walking .touchact [data-held='KeyC'],
+.hud.walking .touchact [data-held='Space'],
+.hud.underground [data-game='KeyV'],
+.hud.underground [data-game='KeyF'],
+.hud.underground .shortcuts,
+.hud.underground .touchact {
+  display: none;
+}
+.hud.underground .context button {
+  touch-action: none;
+}
+.hud.underground .context button + button {
+  margin-left: 6px;
 }

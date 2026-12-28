@@ -56,9 +56,9 @@ try {
 async function renderSheets() {
   const { T, buildStructure, animateStructures } = window.models
   const models = [
-    ['palace', 'safavid', 'Dağ zirvəsində', 'qala sarayı'],
-    ['square', 'shirvan', 'Dördkünc', 'Abşeron qalası'],
-    ['round', 'atabeg', 'Dairəvi', 'sahil qülləsi'],
+    ['palace', 'safavid', 'Şirvanşahlar', 'sarayı', 'palace'],
+    ['square', 'shirvan', 'Mərdəkan', 'Dördkünc qala', 'mardakan'],
+    ['round', 'atabeg', 'Mərdəkan', 'Dairəvi qala', 'mardakanRound'],
     ['house', 'shirvan', 'Yastı damlı', 'əhəngdaşı ev'],
     ['caravanserai', 'atabeg', 'İpək Yolu', 'karvansarası'],
     ['ovdan', 'shirvan', 'Yeraltı ovdan', 'və su quyusu'],
@@ -66,6 +66,11 @@ async function renderSheets() {
     ['market', 'shirvan', 'Şərq bazarı və', 'kətan köşklər'],
     ['bridge', 'shirvan', 'Beştağlı', 'daş körpü'],
     ['mill', 'shirvan', 'Kənd evi və', 'su dəyirmanı'],
+    ['city', 'shirvan', 'İçərişəhər', 'Qoşa Qala qapısı', 'baki'],
+    ['maiden', 'shirvan', 'Bakı', 'Qız qalası', 'maiden'],
+    ['temple', 'shirvan', 'Suraxanı', 'Atəşgah', 'ateshgah'],
+    ['square', 'shirvan', 'Ramana', 'qalası', 'ramana'],
+    ['round', 'atabeg', 'Nardaran', 'qalası', 'nardaran'],
   ]
   const views = [
     ['Ön', 0, 0, 1],
@@ -122,7 +127,7 @@ async function renderSheets() {
     c.fillRect(0, 0, width, height)
     c.letterSpacing = '6px'
     label(95, 77, 'IGNIS & GLACIES', 30, copper)
-    label(width - 90, 77, `0${n + 1}   /   02`, 30, copper, 'right')
+    label(width - 90, 77, `0${n + 1}   /   03`, 30, copper, 'right')
     c.letterSpacing = '0px'
     label(90, 176, 'Abşeron memarlığı', 82, ink, 'left', 'serif')
     label(width - 90, 161, 'Orta əsr tikililərinin ortoqrafik görünüşləri', 38, ink, 'right', 'serif')
@@ -132,7 +137,7 @@ async function renderSheets() {
     line(90, top, width - 90, top, ink, 2)
     for (let i = 0; i < 5; i++) line(left + i * dx, top, left + i * dx, top + dy * 5)
     label(90, height - 44, 'Miqyas hər görünüş üçün ayrıca göstərilir.', 27)
-    label(width - 90, height - 44, '10 tikili   ×   5 görünüş', 27, copper, 'right')
+    label(width - 90, height - 44, '15 tikili   ×   5 görünüş', 27, copper, 'right')
   }
   function scale(x, y, ratio) {
     const distance = [100, 50, 25, 20, 10, 5, 2, 1].find(s => s * ratio < 173)
@@ -197,18 +202,18 @@ async function renderSheets() {
     scale(x + frameW / 2, y + frameH + 35, ratio)
   }
   const sheets = []
-  for (let p = 0; p < 2; p++) {
+  for (let p = 0; p < 3; p++) {
     header(p)
     for (let row = 0; row < 5; row++) {
       const n = p * 5 + row
-      const [kind, flag, head, tail] = models[n]
+      const [kind, flag, head, tail, site] = models[n]
       const y = top + dy * row
       label(96, y + 135, String(n + 1).padStart(2, '0'), 51, copper, 'left', 'serif')
       line(96, y + 164, 165, y + 164, copper, 2)
       label(96, y + 224, head, 37, ink, 'left', 'serif')
       label(96, y + 275, tail, 37, ink, 'left', 'serif')
       line(90, y + dy, width - 90, y + dy, row === 4 ? ink : border, row === 4 ? 2 : 1.2)
-      const group = buildStructure(kind, flag)
+      const group = buildStructure(kind, flag, site)
       group.getObjectByName('architecture-lod').autoUpdate = false
       animateStructures(1.6)
       scene.add(group)

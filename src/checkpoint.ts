@@ -3,9 +3,11 @@ import { HALF, clamp } from './land'
 import { perchY, type Building, type Flight } from './flight'
 import type { Realm } from './realm'
 import { read, write } from './settings'
+import { migrateCamp } from './geography/legacy'
 
 type Point = [number, number, number]
 export interface Checkpoint {
+  world?: 2
   position: Point
   yaw: number
   clock: number
@@ -29,6 +31,7 @@ const validPoint = (p: unknown): p is Point =>
 
 export function checkpoint(f: Flight, time: number, sunset: number, marker: Vector3 | null): Checkpoint {
   return {
+    world: 2,
     position: f.pos.toArray(),
     yaw: f.yaw,
     clock: time,
@@ -48,6 +51,7 @@ export function savePosition(f: Flight, time: number, sunset: number, marker: Ve
 export function restorePosition(f: Flight, realm: Realm, state = read<Checkpoint | null>('camp', null)) {
   if (!state || !validPoint(state.position) || ![state.yaw, state.clock, state.sunset].every(Number.isFinite))
     return
+  state = migrateCamp(state)
   const broken = new Set(Array.isArray(state.broken) ? state.broken : [])
   for (const b of f.collision.list) if (broken.has(id(b))) realm.breakStructure(b)
   const [x, y, z] = state.position

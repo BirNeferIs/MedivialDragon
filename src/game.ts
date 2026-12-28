@@ -1,11 +1,21 @@
+import { Contacts } from './geography/contact'
+import { Spring } from './geography/spring'
+import { eyeHeight } from './architecture/interior'
 import * as T from 'three/webgpu'
 import { Look } from './grade'
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js'
-import { warmup } from './warmup'
+import { warmup, finishWarmup, profileScale } from './warmup'
 import { Terrain } from './terrain'
+import { Outcrops } from './geography/outcrops'
+import { Wakes } from './geography/wake'
 import { Atmosphere } from './sky'
 import { Heightfield, clamp, sites, smooth, type Site } from './land'
 import { Collision, Flight, dayAt, mapCamera, windAt } from './flight'
+import { RaceSession } from './race/session'
+import { Rivals } from './race/rivals'
+import { RaceMarkers } from './race/markers'
+import { Chase } from './chase'
+import { Atlas, atlasSlope } from './atlas'
 import { Realm } from './realm'
 import { Dragon } from './dragon'
 import { Journey, type Upgrade } from './journey'
@@ -31,6 +41,8 @@ export class Game {
   readonly journey = new Journey()
   private sky!: Atmosphere
   private terrain!: Terrain
+  private contacts!: Contacts
+  private readonly spring = new Spring()
   private dragon!: Dragon
   realm!: Realm
   flight!: Flight
@@ -55,13 +67,23 @@ export class Game {
   fps = 0
   calls = 0
   mapT = 0
+  readonly atlas = new Atlas()
+  readonly race = new RaceSession()
+  private markers!: RaceMarkers
+  private rivals!: Rivals
+  private wakes!: Wakes
   waypoint: T.Vector3 | null = null
   selected: Site | null = null
   private allyTimer = 0
-  private shoulder = 0
+  private drinking = false
+  private readonly chase = new Chase()
   private beam: Breath | null = null
   private profile = -1
-  private reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  private readonly reducedQuery = matchMedia('(prefers-reduced-motion: reduce)')
+  private get reduced() {
+    return this.reducedQuery.matches || this.settings.reduced
+  }
+  private arrivalFocus: T.Vector3 | null = null
   constructor(
     readonly canvas: HTMLCanvasElement,
     readonly ui: HTMLElement,
@@ -98,45 +120,51 @@ export class Game {
     r.toneMapping = T.ACESFilmicToneMapping
     r.toneMappingExposure = 1.12
     r.outputColorSpace = T.SRGBColorSpace
-    r.shadowMap.enabled = this.q > 0
+    // Keep a single lighting pipeline family. The Low profile disables
+    // shadow updates and strength without invalidating all lit materials.
+    r.shadowMap.enabled = true
     r.shadowMap.type = T.PCFShadowMap
+    this.profile = this.q
     this.resize()
     await drawFrame()
     const land = new Heightfield()
     this.terrain = new Terrain(land)
     this.sky = new Atmosphere(this.scene, land)
-    this.scene.add(this.terrain.root)
+    this.scene.add(this.terrain.root, this.spring.root)
     status('loadLand', 31)
     await drawFrame()
-    this.realm = new Realm(new Collision(land))
+    this.realm = new Realm(new Collision(land, new Outcrops(this.terrain.rocks, land)))
+    this.terrain.bindOpenings(this.realm.collision.list)
     this.flight = new Flight(this.realm.collision)
     this.flight.ice = ice
     this.scene.add(this.realm.root)
     status('loadLife', 52)
     await drawFrame()
-    this.dragon = new Dragon()
-    this.fx = new Effects(land.ground, this.gpu)
+    this.dragon = new Dragon((x, z, y) => this.realm.collision.at(x, z, y))
+    this.contacts = new Contacts(
+      land,
+      this.realm.collision.list,
+      this.realm.life.actors,
+      this.terrain.rocks,
+      this.dragon,
+    )
+    this.scene.add(this.contacts.root)
+    this.fx = new Effects(land.ground, this.gpu, this.terrain.sea.mirror)
     this.combat = new Combat(this.realm, this.flight, this.fx, this.audio, this.journey, k =>
       this.hud.message(k),
     )
-    this.scene.add(this.dragon.root, this.dragon.footKnight, this.fx.root, this.combat.root)
+    this.markers = new RaceMarkers()
+    this.wakes = new Wakes(land)
+    this.scene.add(this.wakes.root)
+    this.rivals = new Rivals(this.dragon)
+    this.scene.add(this.rivals.root)
+    this.scene.add(this.dragon.root, this.dragon.footKnight, this.fx.root, this.combat.root, this.markers.root)
     this.look = new Look(r, this.scene, this.cam)
     status('loadFx', 68)
     await drawFrame()
     this.simulate(0)
     this.fx.prewarm(this.scene)
-    await warmup(r, this.scene, this.cam, this.realm)
-    status('loadFx', 86)
-    await drawFrame()
-    this.render()
-    // Pre-create mounted and second element material pipelines before first input.
-    this.flight.rider = true
-    this.flight.ice = !ice
-    this.simulate(0)
-    await r.compileAsync(this.scene, this.cam)
-    this.render()
-    this.flight.rider = false
-    this.flight.ice = ice
+    await warmup(r, this.scene, this.cam, this.realm, this.look, this.combat, pct => status('loadFx', pct))
     const camp = restorePosition(this.flight, this.realm)
     if (camp) {
       this.time = camp.time
@@ -144,9 +172,12 @@ export class Game {
       this.waypoint = camp.marker
     }
     this.simulate(0)
-    status('loadFx', 100)
+    status('loadFx', 97)
     await drawFrame()
     this.render()
+    await finishWarmup(r)
+    status('loadFx', 100)
+    await drawFrame()
     this.bind()
     this.ready = true
     requestAnimationFrame(this.frame)
@@ -154,9 +185,7 @@ export class Game {
   private resize = () => {
     const w = innerWidth,
       h = innerHeight
-    const ratio = [0.69, 0.85, 1, 1.25, 1.5][this.q]
-    this.renderer.setPixelRatio(Math.min(1.85, Math.max(1, devicePixelRatio) * ratio))
-    this.renderer.setSize(w, h, false)
+    this.renderer.setDrawingBufferSize(w, h, profileScale(this.q, devicePixelRatio))
     this.cam.aspect = w / h
     this.cam.updateProjectionMatrix()
   }
@@ -169,6 +198,7 @@ export class Game {
     this.canvas.focus({ preventScroll: true })
   }
   stop() {
+    this.look.motion.update(0, 0, false)
     this.active = false
     this.inputReset()
     const f = this.flight
@@ -178,10 +208,11 @@ export class Game {
   private save = () => {
     if (!this.ready) return
     this.journey.save()
-    savePosition(this.flight, this.time, this.sunset, this.waypoint)
+    savePosition(this.race.home ?? this.flight, this.time, this.sunset, this.waypoint)
   }
   restart(ice: boolean) {
     this.inputReset()
+    this.race.leave(this.flight)
     this.journey.reset()
     this.combat.reset()
     this.realm.life.reset()
@@ -190,15 +221,17 @@ export class Game {
     this.flight.reset()
     this.flight.rider = false
     this.flight.ice = ice
-    this.time = this.sunset = this.mapT = this.allyTimer = this.shoulder = 0
+    this.time = this.sunset = this.mapT = this.allyTimer = 0
     this.mouse.set(0, -0.095)
     this.waypoint = this.selected = null
+    this.arrivalFocus = null
     this.mode = 'flight'
     this.hud.clear()
     this.simulate(0)
     this.resume()
   }
   private inputReset = () => {
+    this.atlas.cancel()
     this.left = this.right = this.looking = false
     this.keys.clear()
     this.steering.set(0, 0)
@@ -213,9 +246,14 @@ export class Game {
     window.addEventListener('keydown', e => {
       if (!this.active || e.metaKey || e.altKey) return
       if (e.ctrlKey && !['ControlLeft', 'ControlRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) return
+      if (
+        this.mode === 'map' &&
+        (e.code === 'Tab' || (e.code === 'Space' && e.target instanceof HTMLButtonElement))
+      )
+        return
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code))
         e.preventDefault()
-      if (!e.repeat) this.press(e.code)
+      if (!e.repeat || (this.mode === 'map' && e.code.startsWith('Arrow'))) this.press(e.code)
     })
     window.addEventListener('keyup', e => this.release(e.code))
     const c = this.canvas
@@ -225,7 +263,7 @@ export class Game {
       c.setPointerCapture(e.pointerId)
       this.moveAim(e)
       if (this.mode === 'map') {
-        this.mark()
+        if (this.mapT === 1) this.atlas.begin(e.pointerId, e.clientX, e.clientY)
         return
       }
       if (this.mode === 'photo' || e.button === 1 || e.pointerType === 'touch') {
@@ -238,6 +276,10 @@ export class Game {
     })
     c.addEventListener('pointermove', e => {
       if (!this.active) return
+      if (this.mode === 'map') {
+        this.atlas.drag(e.pointerId, e.clientX, e.clientY, innerWidth, innerHeight)
+        return
+      }
       if (this.looking) {
         const x = e.clientX - this.pointerPos.x,
           y = e.clientY - this.pointerPos.y
@@ -252,6 +294,10 @@ export class Game {
       } else if (e.pointerType !== 'touch') this.moveAim(e)
     })
     const up = (e: PointerEvent) => {
+      if (this.mode === 'map' && this.atlas.release(e.pointerId)) {
+        this.moveAim(e)
+        this.mark()
+      }
       this.looking = false
       this.steering.set(0, 0)
       if (e.button === 2) this.right = false
@@ -260,6 +306,11 @@ export class Game {
     c.addEventListener('pointerup', up)
     c.addEventListener('pointercancel', this.inputReset)
     c.addEventListener('wheel', e => {
+      if (this.active && this.mode === 'map' && this.mapT === 1 && !e.ctrlKey) {
+        e.preventDefault()
+        this.atlas.zoomBy(-e.deltaY, innerWidth, innerHeight, e.clientX, e.clientY)
+        return
+      }
       if (this.active && this.mode === 'photo') {
         this.cam.fov = clamp(this.cam.fov + Math.sign(e.deltaY) * 3, 19, 90)
         this.cam.updateProjectionMatrix()
@@ -292,8 +343,27 @@ export class Game {
       if (code === 'KeyP' || code === 'Escape') this.change('flight')
       return
     }
+    if (code === 'KeyT' && (this.mode === 'map' || !this.mapT)) {
+      if (this.race.active) this.leaveRace()
+      else this.startRace()
+      return
+    }
+    if (this.race.active && code === 'Enter' && this.race.finished) {
+      this.startRace()
+      return
+    }
+    if (this.race.active && ['KeyE', 'KeyF', 'KeyB', 'KeyX', 'KeyQ'].includes(code)) return
     if (code === 'KeyM' || (this.mode === 'map' && code === 'Escape')) {
+      if (this.race.active) this.leaveRace()
+      if (this.mode !== 'map' && !this.mapT) {
+        this.atlas.reset()
+        this.atlas.labels = true
+      }
       this.change(this.mode === 'map' ? 'flight' : 'map')
+      return
+    }
+    if (this.mode === 'map') {
+      this.atlas.press(code, innerWidth, innerHeight)
       return
     }
     if (this.mode !== 'flight' || this.mapT > 0) return
@@ -312,7 +382,10 @@ export class Game {
         this.hud.message(f.ice ? 'ice' : 'fire')
         break
       case 'KeyV':
-        if (f.foot) f.dismount()
+        if (f.foot && !f.dismount()) {
+          this.hud.message('outside')
+          break
+        }
         f.rider = !f.rider
         this.audio.play(f.rider ? 'reins' : 'roar')
         this.hud.message(f.rider ? 'ride' : 'be')
@@ -321,7 +394,7 @@ export class Game {
         f.land()
         break
       case 'KeyF':
-        if (!f.dismount()) this.hud.message('needLand')
+        if (!f.dismount()) this.hud.message(f.foot ? 'outside' : 'needLand')
         else this.hud.message(f.foot ? 'foot' : 'ride')
         break
       case 'KeyX':
@@ -336,8 +409,32 @@ export class Game {
         break
     }
   }
+  startRace() {
+    if (!this.race.active) this.save()
+    this.race.launch(this.flight)
+    this.combat.attack = this.combat.shot = 0
+    for (const bolt of this.combat.bolts) bolt.ttl = 0
+    this.mouse.set(0, -0.095)
+    this.arrivalFocus = null
+    this.hud.clear()
+    this.change('flight')
+    this.audio.play('click')
+  }
+  leaveRace() {
+    if (!this.race.active) return
+    this.race.leave(this.flight)
+    this.markers.root.visible = false
+    this.rivals.root.visible = false
+    this.hud.clear()
+    this.change('flight')
+    this.save()
+  }
   private change(mode: Mode) {
     this.mode = mode
+    if (mode !== 'flight') {
+      this.look.heat.update(this.time, 0, null, false)
+      this.look.motion.update(0, 0, false)
+    }
     this.inputReset()
     this.hud.open()
     this.audio.update(0, this.flight.pos, this.flight.yaw, 0, 0, false, false, null, this.paused)
@@ -352,6 +449,29 @@ export class Game {
     this.selected = site
     this.hud.open()
   }
+  get cistern() {
+    const [x, z] = sites.village
+    return this.realm.collision.cisterns.find(b => b.x === x + 44 && b.z === z - 34 && !b.broken)
+  }
+  get room() {
+    if (this.selected === 'silk')
+      return this.realm.collision.rooms.find(b => b.kind === 'caravanserai' && !b.broken)
+    if (this.selected !== 'village') return
+    const [x, z] = sites.village
+    const rooms = this.realm.collision.rooms
+    return (
+      rooms.find(b => b.x === x - 22 && b.z === z + 39 && !b.broken) ??
+      rooms.find(b => b.kind === 'house' && Math.abs(b.x - x) < 50 && Math.abs(b.z - z) < 40 && !b.broken)
+    )
+  }
+  visitOnFoot(ovdan = false) {
+    const b = ovdan && this.selected === 'village' ? this.cistern : this.room
+    if (!b || this.mode !== 'map' || !this.flight.visitOnFoot(b)) return
+    this.mouse.set(0, 0)
+    this.arrivalFocus = this.waypoint = null
+    this.change('flight')
+    this.hud.clear()
+  }
   travel() {
     if (!this.selected || this.mode !== 'map') return
     this.combat.replenish(this.selected)
@@ -362,6 +482,13 @@ export class Game {
       if (ship) this.flight.pos.copy(ship.root.position).add(new T.Vector3(0, 34, 131))
     }
     this.mouse.set(0, this.selected === 'sea' ? -0.082 : -0.12)
+    const [x, z, h] = sites[this.selected]
+    this.arrivalFocus =
+      this.selected === 'village'
+        ? new T.Vector3(x - 22, h + 4.2, z + 44)
+        : this.selected === 'silk'
+          ? new T.Vector3(x - 14, h + 7, z + 22)
+          : null
     this.change('flight')
   }
   private mark() {
@@ -371,7 +498,7 @@ export class Game {
     const q = ray.ray.intersectPlane(new T.Plane(new T.Vector3(0, 1, 0), 0), new T.Vector3())
     if (!q) return
     for (let i = 0; i < 3; i++) {
-      const level = this.realm.collision.land.floor(q.x, q.z)
+      const level = Math.max(this.realm.collision.surface(q.x, q.z), 0)
       ray.ray.at((level - ray.ray.origin.y) / ray.ray.direction.y, q)
     }
     if (Math.abs(q.x) > 2000 || Math.abs(q.z) > 2000) return
@@ -398,86 +525,143 @@ export class Game {
   }
   private freeMove(dt: number) {
     const held = (code: string) => Number(this.keys.has(code))
-    const speed = held('ShiftLeft') ? 128 : 23
+    const speed =
+      this.flight.foot &&
+      (this.realm.collision.stairApproach(this.flight.pos) ||
+        this.realm.collision.roomApproach(this.flight.pos))
+        ? 3
+        : held('ShiftLeft')
+          ? 128
+          : 23
     this.cam.quaternion.setFromEuler(freeAngle)
     this.cam.translateX((held('KeyD') - held('KeyA')) * speed * dt)
     this.cam.translateZ((held('KeyS') - held('KeyW')) * speed * dt)
     this.cam.position.y += (held('Space') - held('KeyC')) * speed * dt
     const p = this.cam.position
-    p.y = clamp(p.y, this.realm.collision.land.floor(p.x, p.z) + 0.45, 7500)
+    const inside = this.realm.collision.interior(p.x, p.z, p.y)
+    const lower = inside
+      ? this.realm.collision.at(p.x, p.z, p.y)
+      : Math.max(this.realm.collision.surface(p.x, p.z), 0)
+    p.y = clamp(p.y, lower + 0.45, 7500)
+    const clock = this.time + this.sunset
+    this.sky.update(
+      this.time,
+      dayAt(clock),
+      this.cam,
+      this.flight.pos,
+      windAt(this.time),
+      this.combat.steam,
+      this.q,
+      clock,
+    )
+    this.contacts.update(this.cam.position, this.q)
+    this.spring.update(this.time, this.cam.position, this.realm.collision.cisterns, dayAt(clock))
+    this.wakes.update(
+      0,
+      this.time,
+      this.flight,
+      this.realm.life.actors,
+      this.race,
+      this.q,
+      this.cam.position,
+      dayAt(clock),
+    )
   }
   private camera(dt: number) {
     const f = this.flight
-    const dir = f.forward()
-    const position = f.pos.clone()
-    const vertical = f.foot ? 2.16 : f.rider ? 3.36 : 8.2
-    position.y += vertical + (f.grounded ? 1 : 0)
-    const arm = f.foot ? 4.85 : f.rider ? 2.95 : 24.5 + Math.abs(f.speed) * 0.045
-    position.addScaledVector(dir, -arm)
-    const shoulderGoal =
-      !f.rider && this.mode === 'flight' && (this.left || this.right || this.keys.has('KeyR')) && !this.reduced
-        ? 4.3
-        : 0
-    this.shoulder = T.MathUtils.damp(this.shoulder, shoulderGoal, 5, dt)
-    position.add(
-      new T.Vector3(f.foot || f.rider ? 0.62 : this.shoulder, this.shoulder * 0.3, 0).applyAxisAngle(
-        new T.Vector3(0, 1, 0),
-        f.yaw,
-      ),
-    )
-    const target = f.pos.clone()
-    target.y += f.foot ? 1.4 : 1.55
-    const chase = this.realm.collision.camera(target, position)
+    const cam = this.cam
+    const aiming =
+      this.mode === 'flight' &&
+      !this.race.active &&
+      !this.mapT &&
+      (this.left || this.right || this.keys.has('KeyR') || (f.rider && this.keys.has('KeyZ')))
+    this.chase.update(cam, f, dt, this.mouse, this.combat.target.distanceTo(cam.position), aiming, this.reduced)
+    const stair = f.foot && this.realm.collision.stairApproach(f.pos)
+    const room = f.foot && this.realm.collision.roomApproach(f.pos)
+    if (room) {
+      cam.position.copy(f.pos)
+      cam.position.y += 1.65
+      cam.fov = 78
+      cam.rotation.set(room.kind === 'house' ? -0.054 : 0.034, f.yaw, 0, 'YXZ')
+    }
+    if (stair) {
+      const dz = f.pos.z - stair.z
+      cam.position.copy(f.pos)
+      cam.position.y = stair.y + eyeHeight(dz)
+      cam.fov = 74
+      const pitch = -0.18 - 0.21 * Math.cos(f.yaw) * smooth(-3, 1, dz)
+      cam.rotation.set(pitch, f.yaw, 0, 'YXZ')
+    }
     this.mapT = clamp(this.mapT + (this.mode === 'map' ? dt / 2.3 : -dt / 1.6) * (this.reduced ? 20 : 1))
     const k = smooth(0, 1, this.mapT)
-    this.cam.position.copy(this.mapT ? mapCamera(chase, this.mapT, this.realm.collision) : chase)
-    const pitch = (f.foot ? -0.08 : f.rider ? -0.17 : -0.165) + f.pitch * 0.46 - this.shoulder * 0.0018
-    const mapFov = T.MathUtils.radToDeg(2 * Math.atan(0.397 / Math.min(1, this.cam.aspect)))
-    this.cam.fov = (f.rider ? 68 : 56 + Math.abs(f.speed) * 0.055) * (1 - k) + mapFov * k
-    this.cam.near = 0.28 + 9 * k
-    this.cam.updateProjectionMatrix()
-    this.cam.rotation.set(
-      pitch * (1 - k) - PI * 0.5 * k,
-      (Math.atan2(Math.sin(f.yaw), Math.cos(f.yaw)) + this.shoulder * 0.005) * (1 - k),
-      f.bank * 0.13 * (1 - k),
-      'YXZ',
-    )
-    this.cam.updateMatrixWorld()
+    if (k) {
+      cam.position.copy(mapCamera(cam.position, this.mapT, this.realm.collision))
+      const focus = smooth(0.64, 1, this.mapT)
+      cam.position.x += this.atlas.x * focus
+      cam.position.z += this.atlas.z * focus
+      const zoom = 1 + (this.atlas.zoom - 1) * focus
+      const mapFov = T.MathUtils.radToDeg(2 * Math.atan(atlasSlope / (Math.min(1, cam.aspect) * zoom)))
+      cam.fov = T.MathUtils.lerp(cam.fov, mapFov, k)
+      const yaw = Math.atan2(Math.sin(f.yaw), Math.cos(f.yaw))
+      const offset = cam.rotation.y - f.yaw
+      cam.rotation.set(
+        cam.rotation.x * (1 - k) - PI * 0.5 * k,
+        (yaw + Math.atan2(Math.sin(offset), Math.cos(offset))) * (1 - k),
+        cam.rotation.z * (1 - k),
+        'YXZ',
+      )
+    }
+    cam.near = (stair || room ? 0.058 : 0.28) + 9 * k
+    cam.updateProjectionMatrix()
+    cam.updateMatrixWorld()
+    if (this.arrivalFocus && !this.mapT && this.mode === 'flight') {
+      const aim = this.arrivalFocus.project(cam)
+      this.mouse.set(aim.x, aim.y)
+      this.arrivalFocus = null
+    }
   }
   private simulate(dt: number) {
     const f = this.flight,
       c = this.combat,
       d = this.dragon
     const play = this.mode === 'flight' && this.mapT === 0
+    const adventure = play && !this.race.active
     const t = (this.time += dt)
+    const storm = windAt(t)
     if (play) {
       const was = f.grounded
-      f.tick(dt, this.keys, this.steering.x, this.steering.y)
+      if (adventure || this.race.racing) f.tick(dt, this.keys, this.steering.x, this.steering.y, storm)
+      if (this.race.active) {
+        const action = this.race.advance(dt, f)
+        if (action === 'gate' || action === 'count') this.audio.play('click')
+        else if (action === 'go') this.audio.play('launch')
+        else if (action === 'finish') {
+          this.audio.play('quest')
+          this.inputReset()
+          this.hud.open()
+        }
+      }
       if (!was && f.grounded) {
         this.audio.play('land')
         this.hud.message('landed')
-        this.fx.burst('dust', f.pos)
+        if (f.collision.surface(f.pos.x, f.pos.z) > 0) this.fx.burst('dust', f.pos)
+        else if (f.collision.iceAt(f.pos.x, f.pos.z)) this.fx.burst('frost', f.pos, 0.55)
       }
-      if (this.waypoint && f.pos.distanceTo(this.waypoint) < 70) {
+      if (adventure && this.waypoint && f.pos.distanceTo(this.waypoint) < 70) {
         this.waypoint = null
         this.hud.message('arrived')
       }
-      if (
-        Math.abs(f.speed) > 47 &&
-        f.pos.y - this.terrain.land.floor(f.pos.x, f.pos.z) < 10 &&
-        this.terrain.land.ground(f.pos.x, f.pos.z) > 1 &&
-        Math.random() < dt * 7
-      ) {
-        this.fx.burst(
-          'dust',
-          f.pos.clone().add(new T.Vector3(0, -(f.pos.y - this.terrain.land.floor(f.pos.x, f.pos.z)), 0)),
-          0.58,
-        )
-      }
     }
     const foot = f.foot
-    const fire = play && (this.right || this.keys.has('KeyR') || (this.left && !f.rider)) && !foot
-    const shot = play && f.rider && (this.left || this.keys.has('KeyZ'))
+    const stair = foot && this.realm.collision.stairApproach(f.pos)
+    const drink = !!stair && f.pos.z - stair.z < -3.32
+    if (drink && adventure) {
+      if (!this.drinking) this.audio.play('quest')
+      f.hp = f.energy = 100
+    }
+    this.drinking = drink
+    const fire = adventure && (this.right || this.keys.has('KeyR') || (this.left && !f.rider)) && !foot
+    const shot = adventure && f.rider && (this.left || this.keys.has('KeyZ'))
     d.root.position.copy(f.pos)
     if (foot) {
       d.root.position.add(new T.Vector3(Math.cos(t * 0.42) * 36, 24, Math.sin(t * 0.42) * 36))
@@ -487,12 +671,14 @@ export class Game {
       )
     }
     d.root.rotation.set(foot ? 0 : f.pitch, foot ? -t * 0.42 + PI : f.yaw, foot ? 0.25 : f.bank, 'YXZ')
-    d.footKnight.visible = foot
+    d.footKnight.visible = foot && !stair && !this.realm.collision.roomApproach(f.pos)
     d.footKnight.position.copy(f.pos)
     d.footKnight.rotation.y = f.yaw
-    const clearance = f.pos.y - this.realm.collision.land.floor(f.pos.x, f.pos.z)
+    const clearance = f.pos.y - this.realm.collision.at(f.pos.x, f.pos.z, f.pos.y)
     d.update(dt, {
       time: t,
+      aim: adventure ? this.mouse : undefined,
+      wind: storm,
       rider: f.rider,
       ice: f.ice,
       walking: foot,
@@ -505,12 +691,30 @@ export class Game {
       breathing: fire,
       clearance: foot ? 30 : clearance,
     })
+    if (adventure && foot && d.footContact) {
+      const boot = f.pos.clone()
+      boot.x += d.footContact * 0.219 * Math.cos(f.yaw)
+      boot.z -= d.footContact * 0.219 * Math.sin(f.yaw)
+      const stone =
+        stair ||
+        this.realm.collision.roomApproach(f.pos) ||
+        f.pos.y > f.collision.land.floor(f.pos.x, f.pos.z) + 0.08
+      this.audio.play(stone ? 'step' : 'sandStep', boot)
+    }
     this.camera(dt)
-    this.realm.life.update(dt, t, f.pos, c.hidden || !play, (origin, target) => c.shoot(origin, target))
+    this.markers.update(t, this.race)
+    this.rivals.update(dt, t, this.race, this.q)
+    this.realm.life.update(dt, t, f.pos, c.hidden || !adventure, (origin, target) => c.shoot(origin, target))
     const from = d.mouth.getWorldPosition(new T.Vector3())
-    const hit = c.aim(this.cam, this.mouse)
+    const hit = !this.race.active && c.aim(this.cam, this.mouse)
     this.beam = fire
-      ? { from, to: c.target.clone(), ice: f.ice, power: !!this.journey.data[f.ice ? 'crystal' : 'plasma'] }
+      ? {
+          from,
+          to: c.target.clone(),
+          hit,
+          ice: f.ice,
+          power: !!this.journey.data[f.ice ? 'crystal' : 'plasma'],
+        }
       : null
     if (fire && hit) c.breathe(f.ice)
     if (shot && !c.shot) c.shoot(f.pos.clone().add(new T.Vector3(0, foot ? 1.4 : 2.2, 0)), c.target, true)
@@ -522,13 +726,33 @@ export class Game {
       this.allyTimer = 3
     }
     c.update(dt)
-    const storm = windAt(t)
     this.realm.update(t, this.cam.position, this.q)
+    this.contacts.update(this.cam.position, this.q)
     this.terrain.update(t, this.q, this.cam.position)
     const daylight = dayAt(t + this.sunset)
-    this.look.update(daylight, f.ice, dt)
+    this.spring.update(t, this.cam.position, this.realm.collision.cisterns, daylight)
+    this.wakes.update(dt, t, f, this.realm.life.actors, this.race, this.q, this.cam.position, daylight)
+    this.look.update(daylight, f.ice, dt, t + this.sunset)
+    this.look.heat.update(t, dt, this.beam, play && this.q >= 2 && !this.reduced)
+    this.look.motion.update(
+      f.speed,
+      f.bank,
+      play && !foot && this.q >= 2 && !this.reduced && this.settings.motionBlur,
+      f.pos,
+    )
     this.sky.update(t, daylight, this.cam, f.pos, storm, c.steam, this.q, t + this.sunset)
+    this.fx.wash(dt, f, d.wingPhase, storm, daylight, this.q, play)
     this.fx.update(dt, t, this.cam.position, this.beam, c.fires, this.q)
+    this.audio.environment?.(
+      this.terrain.land.ground,
+      c.fires,
+      this.beam,
+      this.mapT,
+      f.bank,
+      clearance,
+      foot ? d.root.position : undefined,
+      this.realm.collision.iceAt,
+    )
     this.audio.update(
       dt,
       f.pos,
@@ -546,8 +770,9 @@ export class Game {
   }
   private render() {
     this.renderer.info.reset()
+    this.terrain.sea.reflect(this.renderer, this.scene, this.cam, this.q)
     if (this.q >= 2) this.look.pipeline.render()
-    else this.renderer.render(this.scene, this.cam)
+    else this.look.simple.render()
     this.calls = this.renderer.info.render.drawCalls
   }
   private frame = (now: number) => {
@@ -558,7 +783,6 @@ export class Game {
     this.previous = now
     if (this.q !== this.profile) {
       this.profile = this.q
-      this.renderer.shadowMap.enabled = this.q > 0
       this.resize()
     }
     if (this.mode === 'photo') this.freeMove(dt)

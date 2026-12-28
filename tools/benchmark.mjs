@@ -36,12 +36,33 @@ try {
     if (errors.size) throw Error([...errors].slice(0, 4).join('\n'))
   }
   await page.goto(server.resolvedUrls.local[0] + (values.webgl ? '?webgl' : ''))
+  await page.locator('[data-action=start]').evaluate(button => {
+    button.addEventListener(
+      'click',
+      () => {
+        const start = performance.now()
+        const observer = new MutationObserver(() => {
+          if (!window.absheron?.active || !document.querySelector('.hud')) return
+          observer.disconnect()
+          const { memory } = window.absheron.renderer.info
+          window.benchmarkLaunch = {
+            clickToHudMs: Math.round(performance.now() - start),
+            programs: memory.programs,
+            trackedMiB: Math.round(memory.total / 2 ** 20),
+          }
+        })
+        observer.observe(document.getElementById('ui'), { childList: true })
+      },
+      { once: true },
+    )
+  })
   await page.click('[data-action=start]')
   await page.waitForSelector('.hud,.error .modal', { timeout: 60000 })
   check()
   const environment = await page.evaluate(async () => {
     const g = window.absheron
     if (!g?.ready) throw Error('Game did not start')
+    if (!window.benchmarkLaunch) throw Error('Game started without reporting a visible HUD')
     const probe = document.createElement('canvas').getContext('webgl2')
     const gl = probe?.getExtension('WEBGL_debug_renderer_info')
     const graphics = gl ? probe.getParameter(gl.UNMASKED_RENDERER_WEBGL) : 'Unreported'
@@ -49,6 +70,7 @@ try {
     const adapter = g.renderer.backend.device?.adapterInfo
     return {
       backend: g.gpu ? 'WebGPU' : 'WebGL2',
+      launch: window.benchmarkLaunch,
       graphicsProbe: graphics,
       adapter: adapter
         ? [adapter.vendor, adapter.architecture, adapter.description].filter(Boolean).join(' ')
@@ -57,7 +79,7 @@ try {
     }
   })
   if (values.webgl && environment.backend !== 'WebGL2') throw Error('WebGL2 was requested but not selected')
-  const { levels, ...graphics } = environment
+  const { levels, launch, ...graphics } = environment
   const hardware = {
     platform: platform(),
     processor: cpus()[0]?.model,
@@ -72,6 +94,8 @@ try {
     const g = window.absheron
     const { life } = g.realm
     const { combat, flight } = g
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const before = await frame()
     g.settings.quality = quality
     if (stress && !window.benchmarkActors) {
       // A deliberately denser version of the opening scene, with all effects in view.
@@ -80,18 +104,27 @@ try {
         burning = [],
         frozen = []
       for (let x = -3; x <= 3; x++) {
-        for (const z of [162, 188, 237, 261]) {
-          wells.push(life.add('well', flight.pos.x + x * 23, z))
+        for (const depth of [151, 176, 201, 226]) {
+          wells.push(life.add('well', flight.pos.x + x * 23, flight.pos.z - depth))
         }
       }
       for (const side of [-1, 1]) {
         const group = side < 0 ? burning : frozen
         for (const offset of [103, 131]) {
-          for (const z of [151, 181, 211, 241]) {
-            const field = life.add(side < 0 ? 'saffron' : 'wheat', flight.pos.x + side * offset, z)
+          for (const depth of [165, 195, 225, 255]) {
+            const field = life.add(
+              side < 0 ? 'saffron' : 'wheat',
+              flight.pos.x + side * offset,
+              flight.pos.z - depth,
+            )
             group.push(field)
           }
         }
+      }
+      for (const a of [...wells, ...burning, ...frozen]) {
+        const ndc = a.root.position.clone().project(g.cam)
+        if (!(Math.max(Math.abs(ndc.x), Math.abs(ndc.y), Math.abs(ndc.z)) <= 1))
+          throw Error('Stress actor outside camera frustum: ' + a.kind + ' ' + ndc.toArray())
       }
       for (const actor of [...wells, ...burning]) combat.ignite(actor, false)
       for (const actor of frozen) combat.ignite(actor, true)
@@ -100,7 +133,6 @@ try {
       }
       window.benchmarkActors = { wells, burning, frozen }
     }
-    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
     let pulse = 0,
       next = 0
     const sustain = t => {
@@ -114,12 +146,21 @@ try {
         next = t + 180
       }
     }
-    // Exclude initial compilation and graphics-preset changes. Stress warm-up
-    // also lets the first chain reaction settle into the same steady load.
+    // Report the first 30 frames separately. Include the very first profile
+    // change and any driver stalls before the steady-state sample begins.
+    // The initial stress transition also includes generating its extra actors.
     const settle = stress && quality === 0 ? 4800 : 700
     const changed = performance.now()
-    while (performance.now() - changed < settle) {
+    let early = before,
+      worst = 0,
+      count = 0
+    while (performance.now() - changed < settle || count < 30) {
       const time = await frame()
+      if (count < 30) {
+        worst = Math.max(worst, time - early)
+        early = time
+        count++
+      }
       if (stress) sustain(time)
     }
     let previous = await frame()
@@ -132,7 +173,9 @@ try {
     do {
       const current = await frame()
       if (!g.active || g.mode !== 'flight' || document.hidden)
-        throw Error('Simulation suspended during benchmark')
+        throw Error(
+          `Simulation suspended during benchmark: mode=${g.mode}, HP=${flight.hp}, active=${g.active}, document.hidden=${document.hidden}`,
+        )
       if (stress) sustain(current)
       if (!(g.calls > 0)) throw Error('Game did not submit draw calls')
       const info = g.renderer.info
@@ -154,6 +197,8 @@ try {
     return {
       scenario: stress ? 'stress' : 'hover',
       buffer: g.canvas.width + '×' + g.canvas.height,
+      first30Ms: round(early - before),
+      first30MaxMs: round(worst),
       frames: intervals.length,
       fps: round((1000 * intervals.length) / (previous - start)),
       p95ms: round(intervals[Math.ceil(intervals.length * 0.95) - 1]),
@@ -189,16 +234,19 @@ try {
   const notes = [
     'Headless Chromium, Vite dev build, 1440×900 CSS pixels at DPR 1. The buffer follows each preset.',
     'Hover at spawn, then the same view with 28 added oil wells, 8 saffron plots burning, 8 frozen wheat plots, frozen castles and repeated oil/frost bursts.',
-    'Warm frames only. requestAnimationFrame intervals include browser pacing and other system load, not GPU execution time.',
+    'Launch measures Start click to HUD insertion on the default preset, including module loading and GPU preparation.',
+    'first30Ms and first30MaxMs cover the first 30 frame intervals after each preset change. The first stress transition also constructs the extra actors.',
+    'FPS, p95 and maxMs use subsequent warm frames. requestAnimationFrame intervals include browser pacing and other system load, not GPU execution time.',
     'Memory is the Three.js tracked high-water mark per sample, including retained resources across tiers. This is not total VRAM.',
     'The graphics probe reports ANGLE. The active WebGPU adapter, when reported, may differ. Results are specific to this device and session.',
   ]
   if (values.json) {
     console.log(
-      JSON.stringify({ hardware, viewport, sampleMs: duration, measurements, guards, notes }, null, 2),
+      JSON.stringify({ hardware, viewport, launch, sampleMs: duration, measurements, guards, notes }, null, 2),
     )
   } else {
     console.log(hardware)
+    console.log({ launch })
     console.table(measurements)
     console.log(guards)
     console.log(notes.join('\n'))

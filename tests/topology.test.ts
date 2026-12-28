@@ -140,6 +140,10 @@ test('Tower foundations are level and perch sockets sit on the actual roof meshe
     const b = collision.perches.find(t => t.site === site)!
     const [x, z, y] = sites[site]
     assert.equal(b.y, y, site)
+    if (b.kind === 'round') {
+      for (const radius of [8.7, 9, 9.06, 9.12, 9.19])
+        assert.equal(collision.at(x + radius, z), perchY(b), site + ' cornice')
+    }
     for (const dx of [-9, 0, 9])
       for (const dz of [-9, 0, 9]) {
         assert.equal(land.floor(x + dx, z + dz), y, site)
@@ -147,7 +151,7 @@ test('Tower foundations are level and perch sockets sit on the actual roof meshe
     for (const level of levels) {
       const model = new Mason(level),
         teeth = new Mason(level)
-      if (b.kind === 'round') roundTower(model, teeth)
+      if (b.kind === 'round') roundTower(model, teeth, site === 'nardaran', site === 'mardakanRound' ? 22 : 25)
       else squareTower(model, teeth)
       const roof = model.mesh('roof')
       roof.position.set(x, y, z)
@@ -211,7 +215,7 @@ test('Caspian patrols, caravan routes, field crops and oil wells respect ground 
   const origin = new Map(actors.map(a => [a, a.root.position.clone()]))
   const kinds = new Set(actors.map(a => a.kind))
   assert.equal(kinds.size, 10)
-  assert.equal(new Set(collision.list.map(b => b.kind)).size, 10)
+  assert.equal(new Set(collision.list.map(b => b.kind)).size, 13)
   for (const a of actors) {
     const { x, y, z } = a.root.position
     assert.ok(Math.abs(collision.at(x, z, y) - y) < 1e-5, a.kind)

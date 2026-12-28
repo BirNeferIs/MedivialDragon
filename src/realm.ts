@@ -1,5 +1,9 @@
+import { Outcrops } from './geography/outcrops'
 import { Mason } from './architecture/geometry'
+import { ruin } from './combustion/rubble'
 import { limestone } from './stone'
+import { Courtyards } from './geography/courtyards'
+import { Plantings } from './geography/cypress'
 import * as T from 'three/webgpu'
 import {
   buildStructure,
@@ -11,41 +15,18 @@ import {
 import { type Building, canCollapse, Collision, perchY, villageFootprints } from './flight'
 import { VillageMesh } from './life/navigation'
 import { Life } from './life'
-import { fields, random, roads, sites, villages } from './land'
+import { CoastLife } from './life/coast'
+import { blocksOilWorks, OilFields, wells } from './geography/oil'
+import { fields, fleet, random, roads, sites, villages } from './land'
 import type { FireSource } from './effects-api'
-
-// One shared, atlas-textured pile per footprint. The broken tile and beam
-// fragments are deliberately low enough for the knight to walk through.
-function ruin(courtyard: boolean) {
-  const masonry = new Mason(0),
-    r = random(courtyard ? 3218 : 4011)
-  const count = courtyard ? 460 : 128
-  for (let i = 0; i < count; i++) {
-    const x = (r() - 0.5) * (courtyard ? 56 : 14),
-      z = (r() - 0.5) * (courtyard ? 44 : 11)
-    if (courtyard && Math.abs(x) < 18 && Math.abs(z) < 12) continue
-    const size = 0.33 + r() * 0.65
-    masonry.at(x, -0.1, z, r() * Math.PI, () => {
-      if (i % 12 === 0) masonry.block(0, 0.3, 0, 3.1, 0.23, 0.35, 'oak')
-      else
-        masonry.block(
-          0,
-          0,
-          0,
-          size * 1.64,
-          0.26 + r() * 0.69,
-          size,
-          i % 7 === 0 ? 'slate' : ['ashlar', 0xcdb291],
-          size * 0.18,
-        )
-    })
-  }
-  return masonry.mesh('ruin')
-}
 
 export class Realm {
   readonly root = new T.Group()
   readonly life: Life
+  private readonly coast: CoastLife
+  private readonly oil: OilFields
+  private readonly yards = new Courtyards()
+  private readonly plantings: Plantings
   readonly structures = new Map<Building, T.Group>()
   readonly torches: FireSource[] = []
   readonly eternal: FireSource[] = []
@@ -55,18 +36,23 @@ export class Realm {
   private readonly sockets = new Map<Building, FireSource[]>()
   constructor(public collision: Collision) {
     const { land } = collision
+    this.plantings = new Plantings(land)
+    this.root.add(this.plantings.root)
+    this.coast = new CoastLife(collision)
+    this.root.add(this.coast.root)
     this.life = new Life(land.floor, (x, z) => collision.at(x, z))
     const footprints = villageFootprints(collision.list)
     this.life.villages = villages.map(([x, z, h]) => new VillageMesh(x, z, h, footprints))
-    this.root.add(this.life.root)
+    this.root.add(this.life.root, this.yards.root)
+    let household = 0
     for (const b of collision.list) {
       const banner =
         b.site === 'palace' ? 'safavid' : b.kind === 'caravanserai' || b.kind === 'round' ? 'atabeg' : 'shirvan'
-      const group = buildStructure(b.kind, banner)
+      const group = buildStructure(b.kind, banner, b.site, b.kind === 'house' ? household++ : 0)
       group.position.set(b.x, b.y, b.z)
       this.root.add(group)
       this.structures.set(b, group)
-      const lights = fireSockets(b.kind).map(([u, v, w, height]) => ({
+      const lights = fireSockets(b.kind, b.site).map(([u, v, w, height]) => ({
         pos: new T.Vector3(b.x + u, b.y + v, b.z + w),
         height,
       }))
@@ -75,6 +61,9 @@ export class Realm {
       if (b.kind === 'square' || b.kind === 'round') {
         this.life.add('ballista', b.x + 5, b.z + 4, perchY(b))
       }
+      if (b.kind === 'city') {
+        for (const dx of [-13, 34]) this.life.add('ballista', b.x + dx, b.z + 67, b.y + 33)
+      }
       if (b.kind === 'palace') {
         for (const side of [-1, 1]) {
           this.life.add('ballista', b.x + side * 82, b.z + 60, b.y + 46)
@@ -82,16 +71,12 @@ export class Realm {
         }
       }
     }
+    this.oil = new OilFields(land, this.eternal)
+    this.root.add(this.oil.root)
     for (const [x, z] of [sites.balaxani, sites.suraxani]) {
-      for (const [u, v] of [
-        [0, 0],
-        [-30, -8],
-        [29, 9],
-        [42, -23],
-        [-54, 10],
-      ])
-        this.life.add('well', x + u, z + v)
-      this.life.add('cart', x - 14, z + 56)
+      for (const [u, v] of wells) this.life.add('well', x + u, z + v)
+      const north = x === sites.balaxani[0]
+      this.life.add('cart', x + (north ? 80 : -14), z + (north ? -59 : 62))
       this.life.add('sign', x + 61, z + 29)
     }
     for (const [x, z] of villages) {
@@ -107,20 +92,23 @@ export class Realm {
       for (let a = -1; a <= 1; a++)
         for (let b = -1; b <= 1; b++) this.life.add(i % 2 ? 'wheat' : 'saffron', x + 27 * a, z + 27 * b)
     }
-    for (const [x, z] of [
-      [1460, 15],
-      [1330, 153],
-      [1580, -284],
-      [1375, -501],
-      [1250, 630],
-      [1240, -905],
-      [1550, 490],
-    ])
-      this.life.add('ship', x, z)
+    for (const [x, z] of fleet) this.life.add('ship', x, z)
     for (let i = 0; i < 13; i++) {
       const x = sites.yanardag[0] + (i - 6) * 8,
         z = sites.yanardag[1] + Math.sin(i) * 7
       this.eternal.push({ pos: new T.Vector3(x, land.floor(x, z), z), height: 9 + Math.sin(i * 7) * 4 })
+    }
+    const obstacles = this.life.actors.filter(a => ['well', 'ballista', 'torch', 'sign'].includes(a.kind))
+    collision.blocksFoot = (x, z, y) => {
+      if (blocksOilWorks(x, z, y)) return true
+      for (const a of obstacles) {
+        if (a.dead) continue
+        const p = a.root.position
+        if (y < p.y - 1.75 || y > p.y + a.height) continue
+        const radius = a.kind === 'well' ? 1.96 : a.kind === 'ballista' ? 1.78 : 0.54
+        if ((p.x - x) ** 2 + (p.z - z) ** 2 < radius * radius) return true
+      }
+      return false
     }
     this.buildLair()
   }
@@ -153,6 +141,7 @@ export class Realm {
     stones.castShadow = true
     stones.receiveShadow = true
     grotto.add(stones)
+    this.collision.caveRocks = new Outcrops(stones, this.collision.land)
     const dais = new Mason(0)
     dais.lathe(
       0,
@@ -241,18 +230,25 @@ export class Realm {
     grotto.position.copy(this.lair)
     this.root.add(grotto)
   }
+  ruinTemplate(large: boolean) {
+    let mesh = this.ruins.get(large)
+    if (!mesh) {
+      mesh = ruin(large)
+      this.ruins.set(large, mesh)
+    }
+    return mesh
+  }
   breakStructure(b: Building, broken = true) {
-    if (b.broken === broken || b.kind === 'bridge') return
+    if (b.broken === broken || b.kind === 'bridge' || b.kind === 'temple' || b.kind === 'maiden') return
     b.broken = broken
     const g = this.structures.get(b)!
-    if (b.kind === 'palace') setGateOpen(g, broken)
+    if (b.kind === 'palace' || b.kind === 'city') setGateOpen(g, broken)
     else if (!canCollapse(b)) setBattlementsBroken(g, broken)
     else {
       const large = b.kind === 'caravanserai'
       let pile = g.getObjectByName('ruin')
       if (!pile) {
-        if (!this.ruins.has(large)) this.ruins.set(large, ruin(large))
-        pile = this.ruins.get(large)!.clone()
+        pile = this.ruinTemplate(large).clone()
         pile.rotation.y = b.x % 2 === 0 ? Math.PI : 0
         g.add(pile)
       }
@@ -271,6 +267,10 @@ export class Realm {
     }
   }
   update(t: number, eye: T.Vector3, quality: number) {
+    this.coast.update(t, eye, quality)
+    this.oil.update(eye, quality)
+    this.yards.update(eye, quality)
+    this.plantings.update(eye, quality)
     animateStructures(t)
     this.crystals.forEach((m, i) => {
       m.rotation.y = t * 0.8 + i
@@ -278,7 +278,7 @@ export class Realm {
     })
     const birdsEye = eye.y > 1250
     for (const [b, g] of this.structures) {
-      const hero = b.kind === 'palace' || b.kind === 'round' || b.kind === 'square' || b.kind === 'bridge'
+      const hero = !canCollapse(b)
       g.visible = hero || birdsEye || g.position.distanceToSquared(eye) < (800 + 190 * quality) ** 2
     }
   }

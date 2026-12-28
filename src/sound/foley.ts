@@ -2,7 +2,7 @@ import type { Cue } from '../audio-api'
 
 // Short monophonic Foley sources. Spatialization and canyon reflections are
 // applied at playback, so the same dry sound works on both sides of the rider.
-export type Effect = Cue | 'wing' | 'crack' | 'shard'
+export type Effect = Cue | 'wing' | 'membrane' | 'crack' | 'shard' | 'splash' | 'impact'
 const rate = 24000
 const tau = Math.PI * 2
 const sine = Math.sin
@@ -133,6 +133,29 @@ export function synthesize(effect: Effect) {
         rush(0.25, 0.12, 0.12, 870, 5900, 0.016)
         rush(0.33, 0.41, 0.25, 110, 680, 0.05)
       })
+    case 'membrane':
+      return render(0.69, ({ rush, sweep, random }) => {
+        // The taut edge snaps, then progressively slower ripples reach the tips.
+        rush(0, 0.65, 0.72, 92, 810, 0.091, 3.4)
+        for (let i = 0; i < 5; i++) {
+          const t = 0.025 + i * (0.041 + 0.009 * i) + 0.014 * random()
+          const pressure = 1 - i * 0.16
+          rush(t, 0.13, 0.44 * pressure, 470, 3890, 0.011)
+          sweep(t, 0.18, 0.14 * pressure, 162 + 48 * random(), 63, 0.007, 4, 0.75)
+        }
+      })
+    case 'splash':
+      return render(1.04, ({ rush, sweep, random }) => {
+        rush(0, 0.66, 0.8, 76, 660, 0.021)
+        rush(0.025, 1, 0.71, 720, 5600, 0.14, 4.2)
+        // Smaller returning bubbles ring higher and live for less time.
+        for (let i = 0; i < 34; i++) {
+          const t = 0.12 + 0.39 * (1 + random())
+          const f = 900 + 710 * random()
+          sweep(t, 0.025 + 20 / f, 0.077, f, f * 1.67, 0.001)
+          rush(t, 0.042, 0.15, 790, 4800, 0.0015)
+        }
+      })
     case 'reins':
       return render(0.38, ({ rush, random, sweep }) => {
         rush(0, 0.36, 0.45, 200, 3300, 0.036, 3.1)
@@ -162,7 +185,7 @@ export function synthesize(effect: Effect) {
       })
     case 'fire':
     case 'oil':
-      return render(1.87, ({ rush, sweep, random }) => {
+      return render(1.87, ({ rush, sweep, random, layer }) => {
         const blast = effect === 'oil'
         sweep(0, 0.85, 0.57, blast ? 139 : 98, 31, 0.009, 5, 0.7)
         rush(0.007, 1.84, 1, 32, 290, blast ? 0.018 : 0.11, 5)
@@ -170,6 +193,47 @@ export function synthesize(effect: Effect) {
         rush(0.02, 0.75, 0.37, 1300, 6500, 0.032)
         if (blast)
           for (let i = 0; i < 12; i++) rush(0.26 + random() * 0.22, 0.055 + 0.04 * random(), 0.24, 340, 5000)
+        else {
+          let fold = 0
+          layer(0, 1.6, 0.39, 0.04, 2.9, (t, u) => {
+            fold += (tau * (52 + 29 * (1 - u) ** 3 + 6 * sine(t * 18.4) + random() * 18)) / rate
+            const rasp = sine(fold) + 0.5 * sine(2.08 * fold) + 0.29 * sine(5.1 * fold)
+            return Math.tanh(2 * rasp) * (0.65 + 0.27 * sine(13.6 * t) + 0.08 * sine(45 * t))
+          })
+        }
+      })
+    case 'impact':
+      return render(0.57, ({ rush, sweep }) => {
+        // A short, rough pressure pulse at the far end of the flame.
+        rush(0, 0.5, 1, 62, 530, 0.013, 4.6)
+        rush(0.01, 0.54, 0.56, 640, 4050, 0.052, 4)
+        rush(0.034, 0.15, 0.35, 1300, 6900, 0.004)
+        sweep(0.003, 0.32, 0.34, 142, 52, 0.007, 5, 0.82)
+      })
+    case 'collapse':
+      return render(3.23, ({ rush, sweep, random }) => {
+        // Timber gives way before the walls. Match the roof release, free
+        // fall and short inelastic rebounds in combustion/fracture.ts.
+        rush(0, 0.94, 0.87, 31, 430, 0.027, 3.3)
+        sweep(0, 0.68, 0.4, 128, 37, 0.017, 4, 0.89)
+        for (let i = 0; i < 9; i++) {
+          const t = 0.014 + i * 0.068 + random() * 0.012
+          rush(t, 0.171, 0.6, 470, 4900, 0.003)
+          sweep(t, 0.16, 0.18, 277 + random() * 126, 83, 0.003, 5, 0.8)
+        }
+        rush(0.39, 2.54, 1.2, 28, 243, 0.68, 2.3)
+        rush(0.89, 2.32, 0.59, 210, 1650, 0.38, 3.3)
+        for (let i = 0; i < 43; i++) {
+          const release = 0.34 + 0.29 * random()
+          const fall = Math.sqrt((2 * (3.9 + 3.6 * random())) / 9.81)
+          const t = release + fall
+          const f = 163 + random() * 82
+          rush(t, 0.43, 0.52, 39, 590, 0.006)
+          sweep(t, 0.28, 0.22, f, 42, 0.004, 5, 0.61)
+          rush(t, 0.152, 0.33, 740, 6450, 0.001)
+          rush(t + fall * 0.33, 0.15, 0.19, 540, 5400)
+          rush(t + fall * 0.71, 0.22, 0.09, 1200, 6600)
+        }
       })
     case 'shock':
     case 'ice':
@@ -188,6 +252,18 @@ export function synthesize(effect: Effect) {
           sweep(delay, 0.23, 0.041, freq * 1.703, freq * 1.706, 0.001)
           rush(delay, 0.046, 0.21, 850, 6000)
         }
+      })
+    case 'step':
+    case 'sandStep':
+      return render(effect === 'step' ? 0.213 : 0.285, ({ rush, sweep, random }) => {
+        const hard = effect === 'step'
+        // The heel loads first. A short scrape follows as weight shifts
+        // onto the ball of the foot, with a light rattle from the greave.
+        sweep(0, 0.113, hard ? 0.59 : 0.27, hard ? 178 : 126, 62, 0.0028, 6, 0.33)
+        rush(0.003, 0.149, 0.63, 127, hard ? 1480 : 540, 0.004, 4.1)
+        rush(0.034, hard ? 0.092 : 0.212, 0.51, hard ? 1490 : 470, hard ? 4800 : 2550, 0.009, 4)
+        if (hard) sweep(0.042, 0.123, 0.078, 1940, 1520, 0.001, 8, 0.18)
+        else for (let i = 0; i < 9; i++) rush(0.059 + 0.046 * random(), 0.019, 0.17, 1600, 4600, 0.002, 4.3)
       })
     case 'land':
     case 'hit':

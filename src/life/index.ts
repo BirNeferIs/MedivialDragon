@@ -417,7 +417,9 @@ export class Life {
     m.cooldown = Math.max(0, m.cooldown - dt)
     m.recoil = Math.max(0, m.recoil - dt * 3.73)
     if (!deck) m.parts.bow.position.z = -0.378 * m.recoil
-    if (hidden || burning || d > (deck ? 270 : 340) || d < 3) {
+    // The new Balaxanı approach is ~296 m from Ramana. A stationary player
+    // reading the first objective must be outside the tower's attack radius.
+    if (hidden || burning || d > (deck ? 270 : 280) || d < 3) {
       m.aimTime = 0
       return
     }

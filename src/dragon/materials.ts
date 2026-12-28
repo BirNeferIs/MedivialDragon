@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { Surface } from './sculpt'
+import { ScatteringMaterial } from './scattering'
 
 const size = 512
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
@@ -45,18 +46,19 @@ function meander() {
 function paint(
   field: Float32Array,
   tile: boolean,
-  pixel: (u: number, v: number, n: number, i: number) => [number, number, number],
+  pixel: (u: number, v: number, n: number, i: number) => [number, number, number, number?],
 ) {
   const diffuse = new Uint8Array(size * size * 4),
     light = new Uint8Array(diffuse.length)
   const normal = new Uint8Array(diffuse.length),
     height = new Float32Array(field.length)
   for (let i = 0; i < field.length; i++) {
-    const [value, glow, relief] = pixel((i % size) / size, Math.floor(i / size) / size, field[i], i)
+    const [value, glow, relief, thin = 1] = pixel((i % size) / size, Math.floor(i / size) / size, field[i], i)
     const k = i * 4
     diffuse[k] = diffuse[k + 1] = diffuse[k + 2] = 255 * clamp(value)
     light[k] = light[k + 1] = light[k + 2] = 255 * clamp(glow)
-    diffuse[k + 3] = light[k + 3] = normal[k + 3] = 255
+    diffuse[k + 3] = normal[k + 3] = 255
+    light[k + 3] = 255 * clamp(thin)
     height[i] = relief
   }
   for (let i = 0; i < height.length; i++) {
@@ -105,6 +107,7 @@ function mineralMaps(field: Float32Array, random: () => number) {
 
 function wingMaps(field: Float32Array, random: () => number) {
   const network = new Float32Array(size ** 2)
+  const vessels = new Float32Array(network.length)
   // The branching network is baked into a shared panel, never repainted in flight.
   function vein(x: number, y: number, dx: number, dy: number, count: number, width: number) {
     for (let k = 0; k < count; k++) {
@@ -115,6 +118,19 @@ function wingMaps(field: Float32Array, random: () => number) {
       network[i] = Math.max(network[i], width * (1 - (0.75 * k) / count))
       network[i + 1] = Math.max(network[i + 1], network[i] * 0.45)
       network[i - size] = Math.max(network[i - size], network[i] * 0.5)
+      // Broad walls taper around each emissive filament, so the network
+      // stays legible when sunlight fills the surrounding membrane.
+      const radius = 0.65 + 3.2 * network[i]
+      if (x > 4 && y > 4 && x < size - 4 && y < size - 4) {
+        const reach = Math.floor(radius)
+        for (let row = -reach; row <= reach; row++) {
+          for (let col = -reach; col <= reach; col++) {
+            const p = i + row * size + col
+            const wall = network[i] * (1 - (row * row + col * col) / (radius * radius))
+            vessels[p] = Math.max(vessels[p], wall)
+          }
+        }
+      }
       if (width > 0.32 && k > 10 && random() < 0.052) {
         vein(
           x,
@@ -147,7 +163,14 @@ function wingMaps(field: Float32Array, random: () => number) {
     const seam =
       clamp(1 - Math.abs(n - 0.18 + grain * 0.44) * 22) * clamp(0.57 + field[(i + 53215) % field.length] * 2)
     const glow = (0.021 + 0.086 * t + clamp(n * 1.83 + grain) + 0.94 * vein + 0.7 * seam) * (0.23 + 0.77 * t)
-    return [base * (0.16 + t * 0.84) - vein * 0.48, glow, 0.42 * vein + 0.05 * t + n * 0.78 + grain * 0.73]
+    // Dense veins, finger seams and the root transmit less than stretched skin.
+    const thin = t * (0.38 + v * 0.68 + n * 0.95 + grain) * clamp(1 - 1.68 * vessels[i])
+    return [
+      base * (0.16 + t * 0.84) - vein * 0.48,
+      glow,
+      0.42 * vein + 0.05 * t + n * 0.78 + grain * 0.73,
+      thin,
+    ]
   })
 }
 
@@ -158,7 +181,7 @@ export function makeSkin() {
   const { field, random } = meander()
   const skin = pbr({ ...scaleMaps(field, random), metalness: 0.32, roughness: 0.48 })
   const mineral = mineralMaps(field, random)
-  const web = pbr({
+  const web = new ScatteringMaterial('wing', {
     ...wingMaps(field, random),
     roughness: 0.61,
     metalness: 0.07,
@@ -167,7 +190,6 @@ export function makeSkin() {
     opacity: 0.94,
     depthWrite: true,
   })
-  web.forceSinglePass = true
   const materials = {
     skin,
     web,
@@ -183,7 +205,7 @@ export function makeSkin() {
       metalness: 0.38,
       roughness: 0.47,
     }),
-    crystal: pbr({
+    crystal: new ScatteringMaterial('crystal', {
       ...mineral,
       color: 0xa9e5ff,
       emissive: 0x77c8ff,

@@ -1,4 +1,6 @@
 import * as THREE from 'three/webgpu'
+import { normalMap, texture, vec3 } from 'three/tsl'
+import { packFinish } from './patina'
 
 // Pixel rect and nominal size in metres. Narrow decorative trims have their own
 // density so the knotwork survives much closer inspection than a wall course.
@@ -11,16 +13,42 @@ export const trims = {
   stripe: [1024, 3072, 1024, 1024, 5, 5],
   relief: [2048, 3072, 2048, 256, 8, 1],
   girih: [2048, 3328, 2048, 256, 8, 1],
-  smooth: [2048, 3584, 2048, 512, 8, 2],
+  smooth: [2048, 3584, 768, 512, 4, 2],
+  pitch: [2816, 3584, 768, 512, 14, 9],
+  gold: [3584, 3584, 256, 512, 1, 2],
+  iron: [3840, 3584, 256, 512, 1, 2],
 } as const
 
 export type Trim = keyof typeof trims
 const size = 4096
 
-function sheet() {
+// Rasterise the same paths at quarter resolution. This keeps the mask at
+// 4 MiB and avoids forcing a synchronous read of the full 4K colour canvas.
+function surfaceMap() {
+  const side = size / 4
+  const ctx = paint(side)
+  const { data } = ctx.getImageData(0, 0, side, side)
+  for (const name of Object.keys(trims) as Trim[]) {
+    const [x, y, w, h] = trims[name]
+    packFinish(data, side, name, x / 4, y / 4, w / 4, h / 4)
+  }
+  const mask = new THREE.DataTexture(new Uint8Array(data.buffer), side, side)
+  mask.name = 'Abşeron · səth relyefi, kələ-kötürlük və metal'
+  mask.flipY = true
+  mask.minFilter = THREE.LinearMipmapLinearFilter
+  mask.magFilter = THREE.LinearFilter
+  mask.generateMipmaps = true
+  mask.anisotropy = 2
+  mask.needsUpdate = true
+  return mask
+}
+
+function paint(side: number) {
   const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const c = canvas.getContext('2d')!
+  canvas.width = canvas.height = side
+  const mask = side < size
+  const c = canvas.getContext('2d', { willReadFrequently: mask })!
+  c.scale(side / size, side / size)
   // Deterministic. Mesh construction never consumes the gameplay RNG.
   let seed = 137
   function random() {
@@ -43,8 +71,8 @@ function sheet() {
   }
 
   region('ashlar', (w, h) => {
-    fill('#73604c', 0, 0, w, h)
-    const stone = ['#cfb792', '#c4ab88', '#dbc8a8', '#caba9f', '#e1ceac', '#cfbe9e', '#dbc4a0', '#bda98e']
+    fill('#78654f', 0, 0, w, h)
+    const stone = ['#d3b68c', '#c4ab86', '#dfc69c', '#caba9f', '#e1ceac', '#cfbe9e', '#d9c199', '#bda98e']
     const course = h / 64
     for (let y = 0; y < h; y += course) {
       let x = -Math.floor(random() * 96)
@@ -52,22 +80,47 @@ function sheet() {
         const width = 54 + Math.floor(random() * 83)
         const gy = y + random() * 1.2
         const split = random() * 7 + 1.4
+        const notch = random() < 0.24 ? 3 + random() * 7 : 0
+        const lip = x + width * (0.3 + 0.4 * random())
         c.fillStyle = stone[Math.floor(random() * stone.length)]
         c.beginPath()
         c.moveTo(x + split, gy + 1)
+        if (notch) {
+          c.lineTo(lip - notch, gy + 1)
+          c.lineTo(lip - 2, gy + notch * 0.76)
+          c.lineTo(lip + 3, gy + notch * 0.53)
+          c.lineTo(lip + notch, gy + 1)
+        }
         c.lineTo(x + width - 4, gy + 1)
         c.lineTo(x + width - 1, gy + random() * 4 + 2)
         c.lineTo(x + width - 2, y + course - random() * 4 - 2)
         c.lineTo(x + width - 5, y + course - 1)
-        c.lineTo(x + 2, y + course - 1)
+        c.lineTo(x + split, y + course - 1)
+        c.lineTo(x + 1, y + course - split)
         c.lineTo(x + 1, gy + split)
         c.closePath()
         c.fill()
-        fill('rgba(55,36,19,.23)', x, y + course - 4, width - 1, 3)
-        fill('rgba(255,241,199,.46)', x + split, gy + 1, width - split - 5, 2.5)
+        fill('#37241338', x + 2, y + course - 4, width - 4, 3)
+        fill('#fff1c76b', x + split, gy + 1, lip - x - split - notch, 2)
+        fill('#fff1c765', lip + notch, gy + 1, x + width - lip - notch - 5, 1.6)
+        // Small groups of eroded pores follow the limestone bedding.
+        if (random() < 0.47) {
+          const a = x + width * (0.15 + random() * 0.45)
+          const b = y + 10 + random() * 26
+          c.beginPath()
+          for (let j = 0; j < 7; j++) {
+            const u = a + width * random() * 0.32
+            const v = b + 6 * random()
+            c.moveTo(u, v)
+            c.lineTo(u + random() * 6 + 1, v - 0.46)
+            c.lineTo(u + 1, v + random() * 2.6 + 1)
+          }
+          c.fillStyle = '#4b351c63'
+          c.fill()
+        }
         if (random() < 0.24) {
           let a = x + random() * width
-          c.strokeStyle = 'rgba(62,40,20,.26)'
+          c.strokeStyle = '#47321f65'
           c.beginPath()
           c.moveTo(a, y)
           for (let j = 1; j < 6; j++) {
@@ -79,6 +132,23 @@ function sheet() {
         x += width
       }
     }
+    // Rain streaks cross the joints. The low courses retain salt and dirt.
+    const stain = c.createLinearGradient(0, h - 137, 0, h)
+    stain.addColorStop(0, '#58442e00')
+    stain.addColorStop(0.72, '#58442e0c')
+    stain.addColorStop(1, '#4c422c2e')
+    c.fillStyle = stain
+    c.fillRect(0, h - 137, w, 137)
+    for (let i = 0; i < 750; i++) {
+      const x = random() * w
+      const y = Math.floor(random() * 64) * course
+      c.fillStyle = random() < 0.8 ? '#674c391b' : '#fff6d224'
+      c.beginPath()
+      c.moveTo(x, y)
+      c.lineTo(x + random() * 14 + 3, y)
+      c.lineTo(x + 4, y + 20 + random() * 135)
+      c.fill()
+    }
   })
 
   region('oak', (w, h) => {
@@ -86,15 +156,30 @@ function sheet() {
     for (let x = 0; x < w; x += 64) {
       fill(['#8a5a36', '#8f6240', '#986941', '#764c2e'][Math.floor(random() * 4)], x + 1, 0, 61, h)
       fill('#ae7e58', x + 2, 0, 2, h)
+      fill('#3b201948', x + 57, 0, 4, h)
       for (let i = 0; i < 100; i++) {
         const y = random() * h
         const X = x + random() * 64
         c.lineWidth = 1 + random() * 2
-        c.strokeStyle = random() > 0.25 ? '#321c142b' : '#edc38333'
+        c.strokeStyle = random() > 0.25 ? '#321c1439' : '#edc38347'
         c.beginPath()
         c.moveTo(X, y)
         c.bezierCurveTo(X - random() * 7, y - 70, X + random() * 7, y - 80, X, y - random() * 240)
         c.stroke()
+      }
+      const a = x + 18 + random() * 27
+      const b = 80 + random() * (h - 160)
+      const angle = (random() - 0.5) * 0.16
+      for (let i = 0; i < 4; i++) {
+        c.beginPath()
+        c.ellipse(a, b, 3 + i * 2.7, 7 + i * 5.4, angle, 0, Math.PI * 2)
+        c.lineWidth = 1.6
+        c.strokeStyle = i % 2 ? '#321c1445' : '#edc38342'
+        c.stroke()
+        if (!i) {
+          c.fillStyle = '#321c1496'
+          c.fill()
+        }
       }
     }
   })
@@ -134,6 +219,34 @@ function sheet() {
   region('plaster', (w, h) => fill('#ecdaba', 0, 0, w, h))
   region('smooth', (w, h) => fill('#ebdfc7', 0, 0, w, h))
 
+  region('pitch', (w, h) => {
+    fill('#acaeb4', 0, 0, w, h)
+    // Overlapping trowel marks. Exposed dark pitch catches the sky, while
+    // sand and pale salt collect on the raised lips of the strokes.
+    for (let i = 0; i < 490; i++) {
+      const x = random() * w
+      const y = random() * h
+      const run = 24 + random() * 134
+      c.beginPath()
+      c.moveTo(x - run, y)
+      c.quadraticCurveTo(x, y - random() * 24, x + run * 0.6, y + random() * 6 - 2)
+      c.lineCap = 'round'
+      c.lineWidth = 1 + random() * 12
+      c.strokeStyle = random() < 0.56 ? '#302d2f1c' : '#f5e2c922'
+      c.stroke()
+    }
+  })
+  for (const metal of ['gold', 'iron'] as const) {
+    region(metal, (w, h) => {
+      fill(metal === 'gold' ? '#f3eada' : '#d9e0e4', 0, 0, w, h)
+      for (let i = 0; i < 480; i++) {
+        const x = random() * w
+        const y = random() * h
+        fill(random() > 0.52 ? '#785b472c' : '#fffff538', x - 32, y, random() * 90, 0.5 + random() * 1.5)
+      }
+    })
+  }
+
   for (const glazed of [false, true]) {
     region(glazed ? 'girih' : 'relief', (w, h) => {
       fill(glazed ? '#185665' : '#937e60', 0, 0, w, h)
@@ -167,51 +280,68 @@ function sheet() {
   // Wind pitting, patches of patina and porous grain in different frequency bands.
   const noise = document.createElement('canvas')
   noise.width = noise.height = 256
-  const nc = noise.getContext('2d')!
+  const nc = noise.getContext('2d', { willReadFrequently: mask })!
   const sample = nc.createImageData(256, 256)
   for (let i = 0; i < sample.data.length; i += 4) {
     const t = Math.floor(random() * 255)
-    sample.data.set([t, t, t, 255], i)
+    sample.data[i] = sample.data[i + 1] = sample.data[i + 2] = t
+    sample.data[i + 3] = 255
   }
   nc.putImageData(sample, 0, 0)
   c.globalCompositeOperation = 'overlay'
   const grain = c.createPattern(noise, 'repeat')!
-  for (const [scale, opacity] of [
-    [1, 0.22],
-    [3, 0.16],
-    [10, 0.12],
-    [46, 0.12],
-    [164, 0.14],
-  ]) {
+  const bands = mask
+    ? [[4, 0.145]]
+    : [
+        [1, 0.155],
+        [4, 0.13],
+        [10, 0.105],
+        [46, 0.12],
+        [164, 0.14],
+      ]
+  for (const [scale, opacity] of bands) {
     c.globalAlpha = opacity
     grain.setTransform(new DOMMatrix().scale(scale))
     c.fillStyle = grain
     c.fillRect(0, 0, size, size)
   }
-  const atlas = new THREE.CanvasTexture(canvas)
+  return c
+}
+
+function sheet() {
+  const mask = surfaceMap()
+  const atlas = new THREE.CanvasTexture(paint(size).canvas)
   atlas.name = 'Absheron · 4K limestone, oak, girih and tile'
   atlas.colorSpace = THREE.SRGBColorSpace
   atlas.anisotropy = 4
-  return atlas
+  return { atlas, mask }
 }
 
-let atlas: THREE.Texture | undefined
-const materials = new Map<boolean, THREE.MeshStandardMaterial>()
+let maps: ReturnType<typeof sheet> | undefined
+const materials = new Map<boolean, THREE.MeshStandardNodeMaterial>()
 
 export function masonryMaterial(near: boolean) {
   let mat = materials.get(near)
   if (!mat) {
-    if (typeof document !== 'undefined') atlas ??= sheet()
-    mat = new THREE.MeshStandardMaterial({
+    if (typeof document !== 'undefined') maps ??= sheet()
+    mat = new THREE.MeshStandardNodeMaterial({
       name: near ? 'Carved limestone' : 'Limestone',
       vertexColors: true,
       side: THREE.DoubleSide,
       roughness: 0.87,
-      map: atlas ?? null,
-      // The warm stone channel doubles as micro-relief only on close geometry.
-      bumpMap: near && atlas ? atlas : null,
+      map: maps?.atlas ?? null,
+      // The separate charcoal coating reuses this unmodified height source.
+      bumpMap: near && maps ? maps.atlas : null,
       bumpScale: 0.46,
     })
+    if (maps) {
+      const surface = texture(maps.mask)
+      mat.roughnessNode = surface.g
+      mat.metalnessNode = surface.b
+      // One packed lookup replaces the three height probes on close geometry.
+      // Three derives the tangent frame from UVs, including rotated jambs.
+      if (near) mat.normalNode = normalMap(vec3(surface.ra, 1))
+    }
     materials.set(near, mat)
   }
   return mat

@@ -21,6 +21,7 @@ export class Rein {
   private readonly position = new THREE.BufferAttribute(new Float32Array((samples + 1) * 3 * radial * 3), 3)
   private readonly normals = new THREE.BufferAttribute(new Float32Array(this.position.array.length), 3)
   private length = 0
+  private lastStep = 0
 
   constructor(
     private readonly side: number,
@@ -53,12 +54,22 @@ export class Rein {
 
   reset() {
     this.length = 0
+    this.lastStep = 0
   }
 
-  update(dt: number, time: number, speed: number, bank: number, hand: THREE.Vector3, ring: THREE.Vector3) {
+  update(
+    dt: number,
+    time: number,
+    speed: number,
+    bank: number,
+    hand: THREE.Vector3,
+    ring: THREE.Vector3,
+    neck?: readonly THREE.Vector3[],
+    wind = 0,
+  ) {
     const s = this.side
     const distance = hand.distanceTo(ring)
-    const slack = 0.064 + 0.049 * THREE.MathUtils.clamp(s * bank, -1, 1)
+    const slack = 0.056 + 0.044 * THREE.MathUtils.clamp(s * bank, -1, 1)
     const target = distance * (1 + slack)
     if (!this.length) {
       this.length = target
@@ -71,16 +82,18 @@ export class Rein {
     this.length = THREE.MathUtils.damp(this.length, target, 8, dt)
     this.points[0].copy(hand)
     this.points[links].copy(ring)
-    const steps = Math.ceil(Math.min(dt, 0.055) * 100)
+    const steps = Math.ceil(Math.min(dt, 0.055) * 120)
     const step = steps ? Math.min(dt, 0.055) / steps : 0
     for (let k = 0; k < steps; k++) {
+      const drag = Math.exp(-step * 7) * Math.min(2.25, step / (this.lastStep || step))
+      this.lastStep = step
       for (let i = 1; i < links; i++) {
         const p = this.points[i]
-        this.delta.subVectors(p, this.previous[i]).multiplyScalar(Math.exp(-step * 7))
+        this.delta.subVectors(p, this.previous[i]).multiplyScalar(drag)
         this.previous[i].copy(p)
         p.add(this.delta)
         p.y -= 10 * step ** 2
-        p.x += (s * 1.7 - bank * 5 + Math.sin(time * 17 + i * 0.33) * speed * 0.047) * step ** 2
+        p.x += (s * 1.7 - bank * 5 + Math.sin(time * 17 + i * 0.33) * (speed * 0.047 + wind * 3.6)) * step ** 2
         p.z += speed * 0.025 * step ** 2
       }
       for (let pass = 0; pass < 6; pass++) {
@@ -97,10 +110,27 @@ export class Rein {
       // The rope can slide over the neck but cannot pass through it.
       for (let i = 1; i < links; i++) {
         const p = this.points[i]
-        const [, center, , width, height] = profile(p.z)
-        const normalized = THREE.MathUtils.clamp((p.y - center) / (height + 0.09), 0, 1)
-        const rim = (width + 0.103) * Math.sqrt(1 - normalized * normalized)
-        p.x = s * Math.max(s * p.x, rim)
+        let centreX = 0
+        let usedZ = p.z
+        let y = Number.NaN
+        if (neck && p.z < neck[0].z) {
+          let j = 0
+          while (j < neck.length - 2 && p.z < neck[j + 1].z) j++
+          const a = neck[j],
+            b = neck[j + 1]
+          const fraction = THREE.MathUtils.clamp((a.z - p.z) / Math.max(0.01, a.z - b.z), 0, 1)
+          centreX = a.x + (b.x - a.x) * fraction
+          y = a.y + (b.y - a.y) * fraction
+          usedZ = -1.97 - 0.462 * (j + fraction)
+        }
+        const [, restY, , width, height] = profile(usedZ)
+        const normalized = THREE.MathUtils.clamp(
+          (p.y - (Number.isFinite(y) ? y : restY)) / (height + 0.12),
+          0,
+          1,
+        )
+        const rim = (width + 0.11) * Math.sqrt(1 - normalized * normalized)
+        p.x = centreX + s * Math.max(s * (p.x - centreX), rim)
       }
     }
     this.draw()

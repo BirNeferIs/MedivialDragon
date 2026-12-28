@@ -46,6 +46,7 @@ export class Wing {
   private readonly hook: Joint
   private readonly fingers: Joint[][] = []
   private readonly fold = new Map<Joint, THREE.Quaternion>()
+  private flex = 0
 
   constructor(
     private readonly side: number,
@@ -168,7 +169,7 @@ export class Wing {
         [(3.13 - 0.24 * i) * s, 5.32 - 0.6 * i, 0.01, 0.1],
         [(3.27 - 0.3 * i) * s, 4.43 - i * 0.88, 2.34 - 0.31 * i, 0.1],
         [(3.03 - 0.27 * i) * s, 2.54 - i * 0.85, 4.22 - 0.43 * i, 0.1],
-        [(2.62 - 0.21 * i) * s, 0.89 - i * 0.73, 5.29 - 0.5 * i, 0.1],
+        [(2.62 - 0.21 * i) * s, 0.94 - i * 0.624, 5.29 - 0.5 * i, 0.1],
       ]
       let parent = wrist,
         parentQ = elbowQ
@@ -243,39 +244,60 @@ export class Wing {
     return q
   }
 
-  update({ phase, ground, strength, bank, pitch, time, clearance = 22 }: Pose) {
+  update({ phase, ground, strength, bank, pitch, time, clearance = 22, wind = 0, speed, dt, reset }: Pose) {
     const s = this.side
-    const flap = (offset: number) => strength * Math.sin(phase - offset)
+    // Lead with the ulna. The wrist and trailing fingers feel pressure
+    // progressively later and feather on recovery, especially in a bank.
+    const flap = (offset: number) => {
+      const angle = phase - offset
+      return strength * (0.958 * Math.sin(angle) - 0.139 * Math.sin(2 * angle))
+    }
+    const rush = THREE.MathUtils.smoothstep(Math.abs(speed), 32, 111)
+    const gust = 0.034 * wind * Math.sin(time * 5.1 + s * 0.7)
+    const pressure = 0.08 * rush + gust - 0.105 * strength * Math.cos(phase - 0.7) - 0.075 * bank * s
+    this.flex = reset ? pressure : THREE.MathUtils.damp(this.flex, pressure, 9, dt)
     const rest = 0.03 * Math.sin(time * 1.74)
     const skim = 1 - THREE.MathUtils.smoothstep(clearance, 3, 12)
-    const shoulderRise = 0.11 + 0.57 * flap(0) + rest
+    bank *= 1 - 0.82 * (1 - ground) * (1 - THREE.MathUtils.smoothstep(clearance, 2.8, 10))
+    const shoulderRise = 0.115 + 0.564 * flap(0) + rest
     const guard = Math.max(0, 0.45 - shoulderRise - s * bank)
     this.shoulder.rotation.set(
-      0.09 * flap(0.35),
-      0.14 * s * flap(0),
+      0.09 * flap(0.35) - 0.047 * rush,
+      s * (0.14 * flap(0) - 0.113 * rush),
       s * (shoulderRise + guard * skim) - 0.14 * bank,
     )
     this.elbow.rotation.set(
-      -0.13 * flap(0.3),
+      -0.13 * flap(0.3) + 0.27 * this.flex,
       s * (-0.11 * flap(1.35) - pitch * 0.035),
-      s * (0.08 * flap(0.72) - 0.012),
+      s * (0.08 * flap(0.72) - 0.012 + 0.32 * this.flex),
     )
     this.wrist.rotation.set(
-      0.12 * flap(1.3),
-      0.095 * s * flap(0.87),
-      s * (-0.16 + 0.41 * flap(1.28) + rest + skim * 0.147),
+      0.12 * flap(1.3) + 0.44 * this.flex,
+      s * (0.095 * flap(0.87) - 0.116 * rush),
+      s * (-0.16 + 0.41 * flap(1.28) + rest + skim * 0.147 + 0.68 * this.flex),
     )
     for (const [i, finger] of this.fingers.entries()) {
       for (const [j, joint] of finger.entries()) {
         const movement = flap(1.05 + j * 0.16 + i * 0.19)
+        const feather =
+          this.flex * (0.1 + 0.057 * j) +
+          (0.004 + 0.005 * rush) * Math.sin(time * 7.6 - j * 0.72 + i * 0.34 + s)
         joint.rotation.set(
-          0.068 * movement,
+          0.068 * movement + feather * 0.71 - 0.067 * skim * (i / 4) ** 2,
           -0.016 * s * flap(1.38),
-          s * (0.044 * movement + 0.007 * Math.sin(time * 3 + i)),
+          s * (0.044 * movement + 0.007 * Math.sin(time * 3 + i) + feather),
         )
       }
     }
-    if (ground > 0) for (const [joint, q] of this.fold) joint.quaternion.slerp(q, ground)
+    if (ground > 0) {
+      for (const [joint, q] of this.fold) joint.quaternion.slerp(q, ground)
+      const readjust =
+        ground *
+        (0.048 * Math.sin(time * 1.76) +
+          0.074 * Math.sin(time * 3.47 + s) * Math.max(0, Math.cos(time * 0.69 + s)) ** 8)
+      this.shoulder.rotateZ(s * readjust * 0.5)
+      this.wrist.rotateX(readjust * 0.58)
+    }
     this.thumb.rotation.x = 0.17 * flap(1.26) + ground * 0.18
     this.hook.rotation.x = 0.19 * flap(1.55) - ground * 0.32
   }

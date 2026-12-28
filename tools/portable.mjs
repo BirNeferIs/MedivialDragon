@@ -32,6 +32,7 @@ const licenses = await Promise.all(
     async p => p + '\n' + (await readFile('node_modules/' + p + '/LICENSE', 'utf8')),
   ),
 )
+licenses.push(await readFile('public/MAP-CREDITS.txt', 'utf8'))
 const html = (await readFile('index.html', 'utf8'))
   .replace('/sigil.svg', await resource('sigil.svg', 'image/svg+xml'))
   .replace(/<link rel="preload".*?>/, '')

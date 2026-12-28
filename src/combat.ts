@@ -2,7 +2,9 @@ import * as T from 'three/webgpu'
 import type { FX, FireSource, Surface } from './effects-api'
 import type { GameAudio } from './audio-api'
 import type { Realm } from './realm'
-import type { Flight, Building } from './flight'
+import { buildingTop, type Flight, type Building } from './flight'
+import { Combustion } from './combustion'
+import { combustible } from './combustion/fracture'
 import type { Actor } from './life'
 import type { Journey, Event } from './journey'
 import type { Word } from './words'
@@ -17,7 +19,9 @@ const boltGeometry = new T.CylinderGeometry(0.09, 0.2, 3.4, 7).rotateX(Math.PI /
 const naphtha = new T.MeshBasicMaterial({ color: new T.Color(7, 1.35, 0.18) })
 const arrow = new T.MeshBasicMaterial({ color: new T.Color(5, 3.8, 1.1) })
 const up = new T.Vector3(0, 1, 0)
-export const gates = (b: Building) => new T.Vector3(b.x, b.y + 10, b.z + 74)
+const hasGate = (b: Building) => b.kind === 'palace' || b.kind === 'city'
+export const gates = (b: Building, x = b.x) =>
+  new T.Vector3(b.x + (b.kind === 'city' && x > b.x + 10.5 ? 21 : 0), b.y + 10, b.z + 74)
 const position = (a: Actor) => a.root.position
 
 export class Combat {
@@ -29,8 +33,9 @@ export class Combat {
   fires: FireSource[] = []
   private frozenFire = new Map<FireSource, number>()
   private frozenBuildings = new Map<Building, number>()
-  private charred = new Set<Building>()
-  private frost = new T.MeshStandardMaterial({ color: 0xb7e4ff, roughness: 0.24, emissive: 0x17405d })
+  readonly combustion: Combustion
+  readonly frost = new T.MeshStandardMaterial({ color: 0xb7e4ff, roughness: 0.24, emissive: 0x17405d })
+  private readonly quiver = [new T.Mesh(boltGeometry, arrow), new T.Mesh(boltGeometry, naphtha)]
   private old = new Map<T.Mesh, T.Material | T.Material[]>()
   private hitDelay = 0
   private current = new T.Vector3()
@@ -61,6 +66,11 @@ export class Combat {
     readonly journey: Journey,
     readonly notify: (key: Word) => void,
   ) {
+    this.combustion = new Combustion(world, (b, p) => this.breakWall(b, p))
+    // Keep the two real projectile layouts in the preload traversal. Reuse
+    // the same render objects as bolts land, including after a restart.
+    for (const mesh of this.quiver) mesh.visible = false
+    this.root.add(this.combustion.root, ...this.quiver)
     world.collision.iceAt = (x, z) =>
       this.patches.some(
         p => p.kind === 'ice' && (x - p.point.x) ** 2 + (z - p.point.z) ** 2 < (p.radius * 0.84) ** 2,
@@ -70,9 +80,9 @@ export class Combat {
     for (const b of this.frozenBuildings.keys()) this.coat(b, false)
     this.frozenBuildings.clear()
     this.frozenFire.clear()
-    this.charred.clear()
+    this.combustion.reset()
     for (const patch of [...this.patches]) this.remove(patch)
-    this.root.clear()
+    for (const mesh of this.quiver) mesh.visible = false
     this.fires.length = this.bolts.length = this.mist.length = this.burning.length = 0
     this.attack = this.shot = this.damage = this.hitDelay = this.steamPower = 0
     this.aimActor = this.aimBuilding = null
@@ -114,13 +124,13 @@ export class Combat {
       if (step.y <= floor) {
         for (const b of this.world.collision.list) {
           if (b.broken || Math.abs(b.x - step.x) > 100 || Math.abs(b.z - step.z) > 84) continue
-          if (b.kind === 'palace' && gates(b).distanceTo(step) < 24) {
+          if (hasGate(b) && gates(b, step.x).distanceTo(step) < 24) {
             this.aimBuilding = b
             break
           }
           if (
-            b.kind !== 'bridge' &&
-            Math.hypot(b.x - step.x, b.z - step.z) < (b.kind === 'caravanserai' ? 31 : 12)
+            (combustible(b) || b.kind === 'square' || b.kind === 'round') &&
+            buildingTop(b, step.x, step.z, step.y) > b.y
           ) {
             this.aimBuilding = b
             break
@@ -129,6 +139,18 @@ export class Combat {
         hit = true
         if (!this.aimBuilding) step.y = floor
         break
+      }
+    }
+    // The flight collision survey deliberately smooths away ledges and open
+    // eaves. Resolve the actual impact on the nearest shell for the burn mask.
+    if (this.aimBuilding && combustible(this.aimBuilding)) {
+      const b = this.aimBuilding
+      const g = this.world.structures.get(b)!
+      const shell = g.getObjectByName(b.kind + '-lod-1')?.getObjectByName(b.kind + '-shell')
+      if (shell) {
+        shell.updateWorldMatrix(true, false)
+        const surface = this.ray.intersectObject(shell, false)[0]
+        if (surface && surface.distance <= max + 25) step.copy(surface.point)
       }
     }
     this.current.copy(step)
@@ -213,9 +235,15 @@ export class Combat {
     this.world.breakStructure(b)
     if (this.frozenBuildings.delete(b)) this.coat(b, false)
     if (b.site === 'palace') this.reward('gate')
-    this.charred.delete(b)
-    this.fx.burst('smash', point, 2.55)
-    this.audio.play('smash', point)
+    if (this.combustion.status(b)?.phase === 'collapse') {
+      // Structural pieces carry their own momentum. A small ground cloud
+      // replaces the generic explosive shards used for a melee strike.
+      const floor = new T.Vector3(point.x, b.y + 0.21, point.z)
+      if (b.kind !== 'caravanserai') floor.lerp(this.world.structures.get(b)!.position, 0.5)
+      this.fx.burst('dust', floor, 1.1)
+      this.stamp('ash', floor, b.kind === 'caravanserai' ? 14 : 8, 95)
+    } else this.fx.burst('smash', point, 2.55)
+    this.audio.play('collapse', point)
     this.notify('smash')
   }
   strike() {
@@ -229,19 +257,16 @@ export class Combat {
     for (const a of this.world.life.actors)
       if (position(a).distanceTo(f.pos) < a.radius + (f.foot ? 4 : 17)) this.shatter(a)
     for (const b of this.world.collision.list) {
-      const p = b.kind === 'palace' ? gates(b) : new T.Vector3(b.x, b.y + 4, b.z)
+      const p = hasGate(b) ? gates(b, f.pos.x) : new T.Vector3(b.x, b.y + 4, b.z)
       if (f.perched === b && f.grounded) {
         this.breakWall(b, f.pos)
         if (b.site === 'ramana') this.reward('rampart')
-      } else if (
-        (b.kind === 'palace' || this.frozenBuildings.has(b)) &&
-        p.distanceTo(f.pos) < (f.foot ? 7 : 32)
-      )
+      } else if ((hasGate(b) || this.frozenBuildings.has(b)) && p.distanceTo(f.pos) < (f.foot ? 7 : 32))
         this.breakWall(b, p)
     }
   }
   private surface(p: Vec, ice: boolean) {
-    const water = this.world.collision.land.ground(p.x, p.z) < 0
+    const water = this.world.collision.surface(p.x, p.z) < 0
     const prev = this.patches.find(v => v.point.distanceTo(p) < v.radius * 0.95)
     if (prev) {
       if (prev.kind === 'glass' && ice) {
@@ -276,14 +301,16 @@ export class Combat {
     const size = 11 + this.journey.data[ice ? 'crystal' : 'plasma'] * 6
     if (b && !b.broken) {
       if (ice) {
+        if (this.combustion.extinguish(b)) this.vapor(p)
         if (!this.frozenBuildings.has(b)) this.coat(b, true)
         this.frozenBuildings.set(b, 28)
       } else if (this.frozenBuildings.delete(b)) {
         this.coat(b, false)
         this.vapor(p)
-      } else if (b.kind === 'market' || b.kind === 'house' || b.kind === 'mill') this.charred.add(b)
+      } else this.combustion.ignite(b, p)
       this.fx.burst(ice ? 'frost' : 'flame', p, 0.8)
     }
+    if (ice && this.combustion.coolAsh(p, size)) this.vapor(p)
     for (const v of this.world.eternal)
       if (v.pos.distanceTo(p) < size + 6) {
         if (ice) this.frozenFire.set(v, 30)
@@ -294,16 +321,22 @@ export class Combat {
     }
     if (!b && (!actor || actor.kind === 'ship' || actor.kind === 'well')) {
       const at = p.clone()
-      at.y = this.world.collision.land.floor(p.x, p.z)
+      at.y = Math.max(0, this.world.collision.surface(p.x, p.z))
       this.surface(at, ice)
     }
   }
   shoot(from: Vec, to: Vec, friendly = false) {
-    const mesh = new T.Mesh(boltGeometry, friendly ? arrow : naphtha)
+    const material = friendly ? arrow : naphtha
+    let mesh = this.quiver.find(m => m.material === material && !m.visible)
+    if (!mesh) {
+      mesh = new T.Mesh(boltGeometry, material)
+      this.quiver.push(mesh)
+      this.root.add(mesh)
+    }
+    mesh.visible = true
     mesh.position.copy(from)
     mesh.lookAt(to)
     if (!friendly) mesh.scale.set(2.45, 2.45, 1.57)
-    this.root.add(mesh)
     const speed = friendly ? 220 : 78
     const vel = to.clone().sub(from)
     const span = vel.length() / speed
@@ -343,7 +376,7 @@ export class Combat {
         }
         if (hit || b.ttl <= 0) {
           this.fx.burst(!b.friendly && hit ? 'flame' : 'spark', p, 1)
-          this.root.remove(b.mesh)
+          b.mesh.visible = false
           return false
         }
       }
@@ -382,10 +415,7 @@ export class Combat {
       if (!a.dead && a.kind === 'torch' && !a.frozen)
         this.fires.push({ pos: position(a).clone().addScaledVector(up, 2.45), height: a.burning ? 3 : 1 })
     }
-    for (const b of this.charred) {
-      if (b.broken) continue
-      if (!this.frozenBuildings.has(b)) this.fires.push({ pos: new T.Vector3(b.x, b.y + 3, b.z), height: 12 })
-    }
+    this.combustion.update(dt, f.pos, this.fires)
     const spread: Actor[] = []
     this.burning = this.burning.filter(v => {
       const a = v.actor,

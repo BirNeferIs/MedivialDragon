@@ -1,0 +1,12 @@
+Ignis & Glacies — Absheron terrain
+
+Coastline adapted from Natural Earth, 1:10m Coastline, public domain.
+https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-coastline/
+
+Derived from Mapzen Terrain Tiles, Skadi N40E049 and N40E050.
+Global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.
+Global ETOPO1 terrain data, U.S. National Oceanic and Atmospheric Administration.
+https://registry.opendata.aws/terrain-tiles/
+https://github.com/tilezen/joerd/blob/master/docs/attribution.md
+
+Coastal details, relief, vertical exaggeration, inland water, ambient landscape and settlements have been modified for play. Unsuitable for navigation.

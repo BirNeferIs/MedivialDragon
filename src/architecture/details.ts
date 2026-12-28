@@ -185,23 +185,45 @@ export function door(m: Mason, w: number, h: number, z: number, grand: boolean) 
       }
     }
     if (grand && m.near) {
-      for (let i = 0; i < 12; i++) {
-        const a = (i * TAU) / 12,
-          b = ((i + 1) * TAU) / 12
-        const x = side * w * 0.104,
-          y = h * 0.424,
-          r = 0.055 * w
-        m.beam(
-          x + r * Math.cos(a),
-          y + r * Math.sin(a),
-          x + r * Math.cos(b),
-          y + r * Math.sin(b),
-          face + line,
-          line * 0.53,
-          line * 0.8,
-          GOLD,
-        )
+      const x = side * w * 0.104,
+        y = h * 0.424,
+        r = 0.055 * w
+      // Continuous round knocker attached to a darker mounting boss.
+      const radial = 22,
+        tube = 7
+      const ringPoint = (i: number, j: number): Point => {
+        const a = (TAU * i) / radial,
+          b = (TAU * j) / tube
+        const radius = r + 0.314 * line * Math.cos(b)
+        return [
+          x + radius * Math.cos(a),
+          y + radius * Math.sin(a),
+          face + line * 0.98 + 0.314 * line * Math.sin(b),
+        ]
       }
+      for (let i = 0; i < radial; i++)
+        for (let j = 0; j < tube; j++)
+          m.face(ringPoint(i, j), ringPoint(i + 1, j), ringPoint(i + 1, j + 1), ringPoint(i, j + 1), GOLD)
+      m.block(
+        x,
+        y + r - 0.37 * line,
+        face + 0.51 * line,
+        1.21 * line,
+        1.02 * line,
+        1.38 * line,
+        IRON,
+        0.08 * line,
+      )
+      m.block(
+        x,
+        y + r - 0.26 * line,
+        face + 1.26 * line,
+        0.84 * line,
+        0.77 * line,
+        0.25 * line,
+        GOLD,
+        0.057 * line,
+      )
     }
   }
 }

@@ -50,6 +50,21 @@ test('Khazri produces the defined speed envelope and gives a stamina-free tailwi
   }
 })
 
+test('A strong Khazri boosts either mount past 400 km/h and banks into crosswinds', () => {
+  for (const ice of [false, true]) {
+    const f = new Flight(collision)
+    f.ice = ice
+    f.yaw = Math.PI
+    f.pos.set(150, 780, -900)
+    for (let i = 0; i < 300; i++) f.tick(1 / 60, boost, 0, 0, 1)
+    assert.ok(f.speed * 3.6 > 400 && f.speed * 3.6 < 440)
+    assert.equal(f.energy, 100)
+    f.yaw = Math.PI / 2
+    for (let i = 0; i < 90; i++) f.tick(1 / 60, boost, 0, 0, 1)
+    assert.ok(f.bank > 0.03 && f.bank < 0.08)
+    assert.ok(windSpeed(ice, 0, 1) < windSpeed(ice, 0))
+  }
+})
 test('Both dragons cross all five arches at over 300 km/h without wing, floor or ceiling contact', () => {
   const [, z] = sites.bridge
   for (const frequency of [30, 60, 144])

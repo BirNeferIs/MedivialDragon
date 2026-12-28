@@ -8,6 +8,10 @@ export interface DragonState {
   bank: number
   pitch: number
   speed: number
+  /** Normalized screen-space reticle, with +Y up. */
+  aim?: { x: number; y: number }
+  /** Khazri gust envelope, 0–1. */
+  wind?: number
   /** Current distance from the keel to the ground, in metres. */
   clearance?: number
   grounded: boolean
@@ -18,11 +22,17 @@ export interface DragonState {
 }
 
 export interface Pose extends DragonState {
+  dt: number
+  reset: boolean
+  turnRate: number
   phase: number
   ground: number
   breath: number
   strength: number
 }
+
+/** Highest accessible surface beneath a paw, queried in world coordinates. */
+export type Support = (x: number, z: number, y: number) => number
 
 export class Joint extends THREE.Bone {
   readonly rest: THREE.Vector3

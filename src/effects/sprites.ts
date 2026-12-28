@@ -19,7 +19,7 @@ function makeSpriteMap() {
       const c = noise(u * 17 + 2 * b, v * 19 - a)
       const d = noise(u * 34 + 2 * c, v * 34 + c)
       const cloud = clamp(0.61 + a * 0.26 + b * 0.21 + c * 0.15 + d * 0.08)
-      const edge = smooth(1, 0.36, r + 0.13 * a + 0.1 * b + 0.055 * c)
+      const edge = smooth(1, 0.36, r + 0.17 * a + 0.14 * b + 0.09 * c + 0.032 * d)
       const warm = Math.hypot((u + 0.1 * b + 0.09 * a) * (1.1 + 0.4 * v), v + 0.24)
       const tongue = smooth(0.83, 0.21, warm + 0.12 * a + 0.14 * b + 0.12 * c)
       data.set(
@@ -27,7 +27,7 @@ function makeSpriteMap() {
           clamp(cloud * (0.83 + edge * 0.27)) * 255,
           tongue * 255,
           (1 - clamp(r)) ** 1.5 * 255,
-          smooth(1, 0.6, r) * 255,
+          smooth(1, 0.66, r) * edge * 255,
         ],
         4 * (x + y * n),
       )
@@ -72,8 +72,8 @@ export class Sprites {
     m.scaleNode = dim.xy
     m.rotationNode = dim.z
     if (style === 'smoke') {
-      m.colorNode = col.rgb.mul(sampler.r.mul(0.65).add(0.5))
-      m.opacityNode = sampler.a.mul(sampler.r).mul(col.w)
+      m.colorNode = col.rgb.mul(sampler.r.mul(0.77).add(0.41))
+      m.opacityNode = sampler.a.mul(sampler.r.pow(1.27)).mul(col.w)
     } else if (style === 'flame') {
       m.colorNode = col.rgb.mul(sampler.g.mul(0.95).add(0.46))
       m.opacityNode = sampler.a.mul(sampler.g.mul(0.86).add(sampler.b)).min(1).mul(col.w)

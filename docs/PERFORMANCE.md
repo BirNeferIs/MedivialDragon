@@ -1,33 +1,51 @@
-# Performans ölçmələri
+# V2 · Kadr sürəti və yükləmə
 
-**Sınaq mühiti.** Windows, Chrome 159, NVIDIA GeForce RTX 5060 Ti, Core i5-14400F, 32 GiB sistem yaddaşı. Playwright Chrome-u görünməz rejimdə işlədir. Pəncərə 1440 × 900 CSS piksel, cihazın piksel nisbəti 1-dir. Hər profilin daxili render ölçüsü aşağıda verilib.
+28 dekabr 2026 · Windows, Chrome 159.0.8154.113, GeForce RTX 5060 Ti, Intel Core i5-14400F, 32 GiB RAM. Playwright ayrıca Chrome profillərində Vite inkişaf versiyasını işlətdi. Pəncərə 1440 × 900, cihazın piksel nisbəti 1 idi.
 
-**Metod.** İlkin yükləmə və profil keçidi bitəndən sonra hər səhnə üçün üç saniyə ərzində `requestAnimationFrame` çağırışları arasındakı vaxt ölçülüb. Birinci səhnədə əjdaha Balaxanı üzərində havada dayanır. İkinci səhnəyə 28 neft quyusu, səkkiz yanan zəfəran sahəsi, səkkiz donmuş buğda sahəsi, donmuş qalalar və təkrar partlayışlar əlavə olunub. Hər iki rejim eyni kamera ilə ayrıca yoxlanılıb.
+## Beş qrafika profili
 
-| Profil | Daxili ölçü | WebGPU adi FPS | WebGPU yükdə FPS | WebGL 2 adi FPS | WebGL 2 yükdə FPS | Ən çox çəkim çağırışı |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Low | 993 × 621 | 199,68 | 200,01 | 199,35 | 200,01 | 135 |
-| Medium | 1224 × 765 | 196,34 | 182,00 | 199,34 | 200,01 | 170 |
-| High | 1440 × 900 | 198,34 | 182,67 | 200,01 | 197,01 | 182 |
-| Ultra | 1800 × 1125 | 200,01 | 159,00 | 200,01 | 200,01 | 198 |
-| Megacook | 2160 × 1350 | 199,67 | 164,07 | 200,01 | 196,01 | 212 |
+Hər rejimdə Balaxanı üzərində havada dayanmış əjdaha eyni nöqtəyə baxır. Yük sınağında kameranın qarşısına əlavə 28 neft quyusu, səkkiz yanan zəfəran və səkkiz donmuş buğda sahəsi yerləşdirilir. Qalalar dondurulur, partlayışlar təkrarlanır. Profil keçidindən sonrakı ilk 30 kadr intervalı ayrıca ölçülür. Cədvəldə səhnə sabitləşəndən sonra 2 saniyə ərzində alınan orta kadr sürəti göstərilir.
 
-| Ağır səhnə | Ən yüksək 95-ci persentil | Ən uzun kadr | Three.js-in izlədiyi pik yaddaş |
-| --- | ---: | ---: | ---: |
-| WebGPU | 10,0 ms | 54,9 ms | 238,52 MiB |
-| WebGL 2 | 5,1 ms | 30,0 ms | 236,65 MiB |
+| Profil | Render ölçüsü | WebGPU FPS | WebGPU yükdə | WebGL 2 FPS | WebGL 2 yükdə | Ən yüksək p95, ms | Ən çox çəkim çağırışı |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Low | 993 × 621 | 158 | 156,12 | 185,55 | 159,11 | 10,1 | 121 |
+| Medium | 1224 × 765 | 166,6 | 154,62 | 167,5 | 144,14 | 10,1 | 148 |
+| High | 1440 × 900 | 137,66 | 112,94 | 123,19 | 108,5 | 15 | 167 |
+| Ultra | 1800 × 1125 | 140 | 118,21 | 80,3 | 122,69 | 24,9 | 246 |
+| Megacook | 2160 × 1350 | 137,82 | 105,74 | 72,27 | 59,35 | 20,2 | 255 |
 
-Bütün nümunələrdə orta sürət 60 FPS-dən yuxarı olub. Ölçülən kadrların ən azı 95%-i 16,67 ms həddini keçməyib. Ən uzun kadr hər iki rejimdə Megacook profilinə düşüb. Bu, qısa ləngimələrin qaldığını göstərir.
+## High profilində hərəkətli səhnələr
 
-**Məhdudiyyətlər.** Ölçülər Vite-ın inkişaf versiyasında, bir kompüterdə və qısa intervallarda alınıb. Brauzerin kadr planlaşdırması, ekran tezliyi və fon prosesləri nəticəyə təsir edə bilər. Kalibrlənmiş GPU vaxtı, başqa cihazlar, uzunmüddətli sabitlik və bütün xəritə üzrə ən ağır kadrlar ayrıca yoxlanmalıdır. Three.js özünün izlədiyi resursları göstərir. Tam VRAM istifadəsi və alternativ atlasla müqayisəli qənaət ölçülməyib.
+Başlanğıc mövqeyini və idarəetməni skript seçir. Hər səhnə üçün 650 ms hazırlıqdan sonra 3 saniyə ölçülür. Sınaq körpünün mərkəzi tağından keçidi, aktiv alovu və yarışın ilk keçidini də yoxlayır.
 
-## Təkrar icra
+| Səhnə | WebGPU FPS | WebGL 2 FPS | WebGPU p95, ms | WebGL 2 p95, ms | WebGPU ən uzun, ms | WebGL 2 ən uzun, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Körpünün altından uçuş | 134,33 | 94,51 | 10,1 | 20 | 15 | 35 |
+| Fasiləsiz alov | 136,11 | 125,46 | 10,1 | 10,1 | 10,1 | 15,1 |
+| Xəzər yarışı | 107,98 | 110,31 | 10,1 | 14,9 | 70 | 69,9 |
+
+## Başlanğıc və profil dəyişməsi
+
+| Rejim | Başla düyməsindən oyun ekranınadək, ms | Hazır proqram sayı | İlk 30 intervalda pik, ms | Sabit səhnələrdə pik, ms | Three.js pik yaddaşı, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebGPU | 8850 | 165 | 50,1 | 20,1 | 349,49 |
+| WebGL2 | 11565 | 164 | 70,1 | 30,1 | 347,27 |
+
+Ümumi 26 ölçmədə ən aşağı orta sürət 59,35 FPS, ən yüksək 95-ci persentil 24,9 ms oldu. P95 kadr intervallarının 95 faizinin aşmadığı vaxtdır. Ən uzun interval 70 ms idi. Ayrı-ayrı kadrlarda qısa ləngimələr mümkündür.
+
+**Tövsiyə.** İlkin High profilini saxla. WebGL 2-də Megacook yük sınağı 59,35 FPS verdi. High profilində körpüdən uçanda, həmçinin Ultra və Megacook profillərində p95 üçün 16,67 ms hədəfi də bəzi səhnələrdə aşıldı.
+
+WebGPU ölçmələrinin bir hissəsi yerli videonun oxudulması ilə eyni vaxta düşdü. Başlanğıca modul yüklənməsi, səhnənin qurulması və qrafik proqramların hazırlanması daxildir. İlk 30 intervala profil dəyişməsi və əlavə obyektlərin yaradılması təsir edə bilər. Yaddaş göstəricisi yalnız Three.js-in izlədiyi resursları əhatə edir. Brauzerin `requestAnimationFrame` intervalları ekran rejimindən və fon yükündən asılıdır. Bu qısa ölçmələr bir kompüterə aiddir. Başqa cihazlarda kadr sürəti dəyişə bilər.
+
+## Təkrar sınaq
 
 ```sh
-npm run benchmark -- --seconds=3
-npm run benchmark -- --seconds=3 --webgl
+npm run benchmark -- --seconds=2
+npm run benchmark -- --seconds=2 --webgl
+npm run benchmark:flight -- --quality=2
+npm run benchmark:flight -- --quality=2 --webgl
 ```
 
-`--json` detallı ölçmələri maşınla oxunan formada verir. `--strict` rejimi orta sürət 60 FPS-dən aşağı, 95-ci persentil 16,67 ms-dən yuxarı və ya çəkim çağırışlarının sayı 1500-ə bərabər və ya çox olanda uğursuzluq kodu qaytarır. Ayrı-ayrı ləng kadrların qiymətləndirilməsi üçün `maxMs` göstəricisinə də bax.
+`--json` bütün nəticələri çıxarır. `--strict` orta sürətin 60 FPS-ə çatmasını və p95-in 16,67 ms həddini aşmamasını tələb edir. Sabit səhnə sınağı hər kadrda çəkim çağırışlarının sayını 1 500-dən aşağı gözləyir.
 
-[Ölçmə skripti](../tools/benchmark.mjs) · [GDD üzrə icra qeydləri](GDD.md) · [Oyunu açmaq](../README.md)
+[Yük sınağı](../tools/benchmark.mjs) · [Uçuş sınağı](../tools/flight-profile.mjs) · [V2 qeydləri](v2.md) · [Oyunu açmaq](../README.md)

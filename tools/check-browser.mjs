@@ -98,6 +98,16 @@ try {
     await tap('p')
     await tap('Escape')
     await page.waitForSelector('.pause.modal')
+    assert.ok(
+      await page.evaluate(() => {
+        const r = document.querySelector('.pause.modal').getBoundingClientRect()
+        return (
+          Math.abs(r.left + r.right - innerWidth) < 2 &&
+          document.querySelector('canvas').clientWidth === innerWidth
+        )
+      }),
+    )
+    await shot('pause')
     await action('settings')
     await page.check('[data-option=stats]')
     await action('back')
@@ -120,7 +130,11 @@ try {
     await travel('palace')
     await shot('palace')
     await page.keyboard.down('w')
-    await wait(() => window.absheron.flight.pos.z < -198)
+    await wait(() => {
+      const g = window.absheron
+      const p = g.realm.collision.list.find(b => b.site === 'palace')
+      return Math.hypot(g.flight.pos.z - p.z - 74, g.flight.pos.y - p.y - 10) < 28
+    })
     await page.keyboard.up('w')
     await tap('x')
     await milestone('gate')

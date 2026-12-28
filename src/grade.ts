@@ -1,67 +1,52 @@
 import * as T from 'three/webgpu'
-import { mix, pass, texture3D, uniform, vec4 } from 'three/tsl'
-import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { clamp, smooth } from './land'
-
-const size = 17
-type Palette = 'sunset' | 'yanardag' | 'frost'
-// Gain LUTs indexed by compressed, linear RGB. A multiplicative lookup retains
-// highlights above 1.0 so ACES can roll off fire, ice and solar reflections.
-function grade(palette: Palette) {
-  const data = new Uint8Array(4 * size ** 3)
-  for (let z = 0; z < size; z++)
-    for (let y = 0; y < size; y++)
-      for (let x = 0; x < size; x++) {
-        const r = x / (size - 1),
-          g = y / (size - 1),
-          b = z / (size - 1)
-        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        const shadows = 1 - smooth(0.02, 0.44, luma)
-        const highlights = smooth(0.45, 0.93, luma)
-        const fire = smooth(0.07, 0.66, r - b)
-        const ice = smooth(0.02, 0.6, b - r)
-        const mid = 1 - highlights - shadows
-        const channel =
-          palette === 'sunset'
-            ? [1 + 0.055 * mid - 0.035 * shadows, 1 + 0.014 * mid, 1 + 0.11 * shadows - 0.049 * mid]
-            : palette === 'yanardag'
-              ? [
-                  0.94 + 0.22 * fire,
-                  1 + 0.03 * mid + 0.04 * fire,
-                  1 + 0.13 * shadows + 0.046 * ice - 0.117 * fire,
-                ]
-              : [
-                  0.89 + 0.12 * fire + 0.04 * highlights,
-                  1.038 + 0.052 * ice,
-                  1.12 + 0.063 * ice + 0.052 * shadows,
-                ]
-        const offset = 4 * (x + size * (y + size * z))
-        for (let c = 0; c < 3; c++) data[offset + c] = Math.round(255 * clamp(channel[c] * 0.5))
-        data[offset + 3] = 255
-      }
-  const result = new T.Data3DTexture(data, size, size, size)
-  result.minFilter = result.magFilter = T.LinearFilter
-  result.needsUpdate = true
-  return result
-}
+import { mix, pass, texture3D, uniform, vec3, vec4 } from 'three/tsl'
+import { radiance } from './effects/radiance'
+import { gainUnit, gradeSize, gradeTextures } from './grading'
+import { solarArc } from './sky-panorama'
+import { HeatRefraction } from './effects/heat'
+import { FlightMotion } from './effects/velocity'
 
 export class Look {
   private day = uniform(1)
+  private gold = uniform(0)
   private ice = uniform(0)
+  readonly heat: HeatRefraction
+  readonly motion: FlightMotion
+  readonly world: ReturnType<typeof pass>
+  readonly simple: T.RenderPipeline
   readonly pipeline: T.RenderPipeline
   constructor(renderer: T.WebGPURenderer, scene: T.Scene, camera: T.Camera) {
-    const color = pass(scene, camera).getTextureNode('output')
-    const hdr = color.add(bloom(color, 0.31, 0.44, 1.18)).rgb.max(0)
+    const world = pass(scene, camera)
+    this.world = world
+    const color = world.getTextureNode('output')
+    // Low and Medium need only the output transform. Reusing the scene pass
+    // keeps a single multisampled HDR buffer and one set of scene pipelines.
+    this.simple = new T.RenderPipeline(renderer, color)
+    this.heat = new HeatRefraction(camera)
+    const position = this.heat.coordinates(world.getViewZNode().negate())
+    this.motion = new FlightMotion(camera)
+    const refracted = this.motion.sample(world, position)
+    const hdr = radiance(color, refracted)
     const coord = hdr
-      .div(hdr.add(1))
-      .mul((size - 1) / size)
-      .add(0.5 / size)
-    const lookup = (key: Palette) => texture3D(grade(key), coord).rgb.mul(2)
-    const gain = mix(mix(lookup('yanardag'), lookup('sunset'), this.day), lookup('frost'), this.ice)
-    this.pipeline = new T.RenderPipeline(renderer, vec4(hdr.mul(gain), 1))
+      .sqrt()
+      .mul((gradeSize - 1) / (2 * gradeSize))
+      .add(0.5 / gradeSize)
+    const [sunset, night, frost] = gradeTextures().map(lut => texture3D(lut, coord))
+    const daylight = vec3(sunset.a, night.a, frost.a)
+    const sunlight = mix(daylight, sunset.rgb, this.gold)
+    const gain = mix(mix(night.rgb, sunlight, this.day), frost.rgb, this.ice).mul(255 / gainUnit)
+    const graded = hdr.mul(gain)
+    // Compensate the ACES input matrix's red contribution to green and blue
+    // so a compressed ember keeps its yellow core instead of shifting scarlet.
+    const spill = hdr.r
+      .sub(graded.r)
+      .max(0)
+      .mul(vec3(0, 0.082, 0.021))
+    this.pipeline = new T.RenderPipeline(renderer, vec4(graded.add(spill), 1))
   }
-  update(daylight: number, ice: boolean, dt: number) {
+  update(daylight: number, ice: boolean, dt: number, solarTime = 0) {
     this.day.value = daylight
+    this.gold.value = solarArc(solarTime).gold
     const blend = ice ? 0.82 : 0
     this.ice.value = dt ? T.MathUtils.damp(this.ice.value, blend, 3, dt) : blend
   }

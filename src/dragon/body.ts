@@ -1,6 +1,9 @@
 import { chain, section, sides, vec, type Knot } from './sculpt'
-import { Rig, type Joint, type Pose } from './rig'
+import { Rig, type Joint, type Pose, type Support } from './rig'
+import { Spine } from './spine'
+import { Stride } from './stride'
 import { sculptHead } from './head'
+import { throatPlate } from './throat'
 import type { SkinSurfaces } from './materials'
 
 // Skull base, cervical arch, shoulders, ribs, haunch and the tapering tail.
@@ -130,7 +133,10 @@ export class Body {
   private readonly tail: Joint[] = []
   private readonly legs: ReturnType<typeof leg>[] = []
 
-  constructor(rig: Rig, b: SkinSurfaces) {
+  readonly spine: Spine
+  private readonly stride: Stride
+
+  constructor(rig: Rig, b: SkinSurfaces, support?: Support) {
     let parent = rig.body
     for (let i = 0; i < 8; i++) {
       const z = -1.97 - i * 0.462
@@ -230,7 +236,8 @@ export class Body {
           }
         }
       }
-      if (z < 2.84) {
+      if (z < -2.81) throatPlate(b, z, r * 0.58, profile, weight)
+      else if (z < 2.84) {
         // Curving ventral fissures with fine cracks running between scales.
         const rim: Knot[] = []
         for (let i = -8; i <= 8; i++) {
@@ -271,48 +278,16 @@ export class Body {
       }
       this.legs.push(leg(s, true, rig, b), leg(s, false, rig, b))
     }
+    this.spine = new Spine(this.skull.head, this.neck, this.tail, vec(0, 0.638, 12.124), rig.body, support)
+    this.stride = new Stride(rig.body, this.legs, support)
   }
 
-  update({ time, phase, bank, pitch, ground, breath, attack, speed, strength }: Pose) {
-    const airborne = 1 - ground
-    const lash = Math.sin(attack * Math.PI * 2) * Math.sin(attack * Math.PI)
-    const wave = 0.008 * Math.sin(1.64 * time)
-    for (const [i, joint] of this.neck.entries()) {
-      const extension = (i - 3.5) * 0.019 * ground
-      joint.rotation.set(
-        wave + 0.016 * Math.sin(phase - i * 0.244) * strength - extension - 0.017 * breath - 0.021 * pitch,
-        0.071 * bank + 0.012 * Math.sin(1.16 * time - 0.19 * i) * (1 - breath),
-        -0.019 * bank,
-      )
-    }
-    this.skull.head.rotation.set(-0.084 * ground - 0.051 * breath - wave * 4, 0.096 * bank, -0.213 * bank)
+  update(p: Pose, inhale: number) {
+    this.stride.update(p, inhale)
+    this.spine.update(p, inhale)
+    const { breath, time, attack } = p
     this.skull.jaw.rotation.x =
       -0.059 - 0.488 * breath - 0.042 * Math.sin(time * 2.73) - 0.172 * Math.sin(attack * Math.PI)
     this.skull.tongue.rotation.x = 0.063 * Math.sin(time * 7.1) + 0.246 * breath
-    for (const [i, joint] of this.tail.entries()) {
-      const t = i / this.tail.length
-      const delay = time * 2.14 - i * 0.286
-      joint.rotation.set(
-        Math.cos(delay * 0.832) * 0.018 +
-          0.009 * Math.sin(phase - i * 0.267) * strength +
-          (0.049 * Math.cos(Math.PI * t) + 0.009) * ground +
-          0.02 * pitch,
-        0.033 * Math.sin(delay) - 0.059 * bank * (1 - t) + lash * (0.17 + 0.097 * Math.sin(i * 0.29)),
-        0,
-      )
-    }
-    for (const { thigh, shank, ankle, digits, fore, s } of this.legs) {
-      const step =
-        Math.sin(time * 5.83 + (s * (fore ? 1 : -1) > 0 ? 0 : Math.PI)) *
-        ground *
-        Math.min(1, Math.abs(speed) / 6)
-      const tuck = (fore ? -0.715 : -0.961) * airborne + (fore ? 0.69 : 0) * Math.sin(attack * Math.PI)
-      thigh.rotation.x = tuck + 0.413 * step + airborne * 0.044 * Math.sin(phase + s)
-      thigh.rotation.z = s * (0.082 * airborne + 0.127 * Math.max(0, step))
-      shank.rotation.x = (fore ? 0.472 : -0.175) * airborne - 0.303 * Math.max(0, step)
-      ankle.rotation.x = -0.383 * airborne - step * 0.124
-      for (const [i, digit] of digits.entries())
-        digit.rotation.x = -airborne * (0.63 + 0.115 * Math.sin(phase + s + i))
-    }
   }
 }

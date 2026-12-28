@@ -1,14 +1,24 @@
 import BakeWorker from './bake.worker.ts?worker&inline'
 import type { Vector3 } from 'three/webgpu'
 import type { Cue, GameAudio, Mix } from '../audio-api'
-import { clamp, sites, smooth } from '../land'
+import type { Breath, FireSource } from '../effects-api'
+import { clamp, coastline, landscape, smooth } from '../land'
 import { defaults } from '../settings'
+import {
+  Listener,
+  crossesPhase,
+  fireLevel,
+  nearbyFire,
+  peakCurve,
+  soundSpeed,
+  surfLevel,
+  type Point,
+} from './acoustics'
 import { noise, synthesize, toBuffer, type Effect } from './foley'
 
 type Channel = 'dragon' | 'breath' | 'wind' | 'music' | 'ui'
-type Source = Pick<Vector3, 'x' | 'y' | 'z'>
 type Acoustic = {
-  pos: Source
+  pos: Point
   pan: PannerNode
   source: AudioBufferSourceNode
   filter: BiquadFilterNode
@@ -23,7 +33,11 @@ const channel: Record<Effect, Channel> = {
   arrow: 'dragon',
   reins: 'dragon',
   wing: 'dragon',
+  membrane: 'dragon',
+  splash: 'dragon',
   land: 'dragon',
+  step: 'dragon',
+  sandStep: 'dragon',
   hit: 'dragon',
   ice: 'breath',
   fire: 'breath',
@@ -31,9 +45,11 @@ const channel: Record<Effect, Channel> = {
   shard: 'breath',
   crack: 'breath',
   shock: 'breath',
+  impact: 'breath',
   oil: 'wind',
   launch: 'wind',
   smash: 'wind',
+  collapse: 'wind',
 }
 const gain: Record<Effect, number> = {
   start: 0.49,
@@ -43,7 +59,11 @@ const gain: Record<Effect, number> = {
   arrow: 0.9,
   reins: 0.45,
   wing: 0.65,
+  membrane: 0.36,
+  splash: 0.62,
   land: 0.89,
+  step: 0.224,
+  sandStep: 0.245,
   hit: 0.8,
   ice: 0.66,
   fire: 0.78,
@@ -51,11 +71,12 @@ const gain: Record<Effect, number> = {
   shard: 0.19,
   crack: 0.18,
   shock: 1.02,
+  impact: 0.59,
   oil: 1.35,
   launch: 1.05,
   smash: 1.1,
+  collapse: 1.4,
 }
-const tau = 2 * Math.PI
 
 function fade(param: AudioParam, value: number, now: number, ease = 0.041) {
   param.setTargetAtTime(value, now, ease)
@@ -91,12 +112,14 @@ function canyon(ctx: AudioContext) {
 class Air {
   readonly filter: BiquadFilterNode
   readonly level: GainNode
+  private readonly stereo?: StereoPannerNode
+  private active = false
   constructor(
     ctx: AudioContext,
     white: AudioBuffer,
     bus: AudioNode,
     pitch: number,
-    pan: number,
+    pan: number | null,
     type: BiquadFilterType,
     q: number,
   ) {
@@ -109,12 +132,19 @@ class Air {
     this.filter.Q.value = q
     this.level = ctx.createGain()
     this.level.gain.value = 0
-    const stereo = ctx.createStereoPanner()
-    stereo.pan.value = pan
-    source.connect(this.filter).connect(this.level).connect(stereo).connect(bus)
+    source.connect(this.filter).connect(this.level)
+    if (pan === null) this.level.connect(bus)
+    else {
+      this.stereo = ctx.createStereoPanner()
+      this.stereo.pan.value = pan
+      this.level.connect(this.stereo).connect(bus)
+    }
     source.start(0, white.duration * Math.random())
   }
-  change(at: number, level: number, hz: number, ease = 0.075) {
+  change(at: number, level: number, hz: number, ease = 0.075, pan?: number) {
+    if (!this.active && level === 0) return
+    this.active = level > 0
+    if (this.stereo && pan !== undefined) fade(this.stereo.pan, clamp(pan, -1, 1), at, ease)
     fade(this.filter.frequency, hz, at, ease)
     fade(this.level.gain, level, at, ease)
   }
@@ -129,8 +159,11 @@ class Mixer {
   readonly sand: Air
   readonly howl: Air
   readonly surf: Air
+  readonly wake: Air
+  readonly hearth: PannerNode
   readonly embers: Air
   readonly flame: Air
+  readonly throat: Air
   readonly frost: Air
   readonly breath: Air
   readonly voices = new Map<AudioBufferSourceNode, Acoustic | undefined>()
@@ -147,7 +180,9 @@ class Mixer {
     ceiling.ratio.value = 13
     ceiling.attack.value = 0.002
     ceiling.release.value = 0.15
-    this.master.connect(ceiling).connect(ctx.destination)
+    const peaks = ctx.createWaveShaper()
+    peaks.curve = peakCurve()
+    this.master.connect(ceiling).connect(peaks).connect(ctx.destination)
 
     this.effects = ctx.createGain()
     this.effects.connect(this.master)
@@ -177,8 +212,13 @@ class Mixer {
     this.sand = new Air(ctx, white, this.buses.wind, 1.05, 0.47, 'bandpass', 1.38)
     this.howl = new Air(ctx, white, this.buses.wind, 0.8, -0.1, 'bandpass', 12)
     this.surf = new Air(ctx, white, this.buses.wind, 0.93, 0.23, 'lowpass', 0.47)
-    this.embers = new Air(ctx, white, this.buses.wind, 0.81, -0.34, 'bandpass', 0.76)
+    this.wake = new Air(ctx, white, this.buses.wind, 1.03, -0.25, 'bandpass', 0.92)
+    this.hearth = ctx.createPanner()
+    this.hearth.rolloffFactor = 0 // fireLevel handles the range of lamps, buildings and oil wells
+    this.hearth.connect(this.buses.wind)
+    this.embers = new Air(ctx, white, this.hearth, 0.81, null, 'bandpass', 0.76)
     this.flame = new Air(ctx, white, this.buses.breath, 0.73, -0.16, 'lowpass', 0.75)
+    this.throat = new Air(ctx, white, this.buses.breath, 0.95, 0.04, 'bandpass', 2.42)
     this.frost = new Air(ctx, white, this.buses.breath, 1.12, 0.13, 'bandpass', 3)
     this.breath = new Air(ctx, white, this.buses.breath, 1, 0.13, 'bandpass', 0.85)
     void this.score()
@@ -240,18 +280,49 @@ export class Sound implements GameAudio {
   private mix: Mix = defaults.mix
   private muted = false
   private mixer?: Mixer
-  private readonly ear = { x: 0, y: 0, z: 0 }
+  private readonly ear = new Listener()
+  private ground = landscape
+  private fires: readonly FireSource[] = []
+  private jet: Breath | null = null
+  private map = 0
+  private bank = 0
+  private clearance = Infinity
+  private companion?: Vector3
+  private iceAt?: (x: number, z: number) => boolean
   private yaw = 0
-  private speed = 0
   private phase = 0.42
+  private wingLean = 0
   private paused = false
   private strain = 0
   private nextCrack = 0
   private nextCreak = 0
   private nextSpark = 0
+  private nextImpact = 0
+  private contact = false
+  private duck = 0
   private previous: 'fire' | 'ice' | null = null
   private readonly last: Partial<Record<Effect, number>> = {}
   private readonly random = noise(732)
+
+  environment(
+    ground: typeof landscape,
+    fires: readonly FireSource[],
+    beam: Breath | null,
+    mapT: number,
+    bank: number,
+    clearance: number,
+    companion?: Vector3,
+    iceAt?: (x: number, z: number) => boolean,
+  ) {
+    this.ground = ground
+    this.fires = fires
+    this.jet = beam
+    this.map = clamp(mapT)
+    this.bank = bank
+    this.clearance = clearance
+    this.companion = companion
+    this.iceAt = iceAt
+  }
 
   start() {
     if (!this.mixer) {
@@ -294,14 +365,23 @@ export class Sound implements GameAudio {
     fade(m.master.gain, muted ? 0 : volume(mix.master), now, 0.012)
     for (const k of ['dragon', 'wind', 'breath', 'music'] as const)
       fade(m.buses[k].gain, volume(mix[k]) * (k === 'music' ? 1.52 : 1), now)
-    for (const v of m.voices.values()) if (v) v.pan.panningModel = mix.binaural ? 'HRTF' : 'equalpower'
+    const model = mix.binaural ? 'HRTF' : 'equalpower'
+    m.hearth.panningModel = model
+    for (const v of m.voices.values()) if (v) v.pan.panningModel = model
   }
 
   play(cue: Cue, at?: Vector3) {
+    if (cue === 'land') {
+      const { x, y, z } = this.ear.pos
+      if (y < 5 && this.ground(x, z) < 0) {
+        if (!this.iceAt?.(x, z)) return this.emit('splash')
+        this.emit('shard', undefined, 1.8)
+      }
+    }
     this.emit(cue, at)
   }
 
-  private emit(effect: Effect, at?: Source, level = 1, pan = 0) {
+  private emit(effect: Effect, at?: Point, level = 1, pan = 0) {
     const m = this.mixer
     if (!m || this.muted || document.hidden || (this.paused && channel[effect] !== 'ui')) return
     const ctx = m.ctx,
@@ -316,8 +396,10 @@ export class Sound implements GameAudio {
     voice.playbackRate.value = pitch
     const vol = ctx.createGain()
     vol.gain.value = gain[effect] * level
-    vol.connect(m.buses[channel[effect]])
+    const bus = at && effect === 'crack' ? 'wind' : channel[effect]
+    vol.connect(m.buses[bus])
     let acoustic: Acoustic | undefined
+    let delay = 0
     if (at) {
       const spatial = ctx.createPanner()
       spatial.panningModel = this.mix.binaural ? 'HRTF' : 'equalpower'
@@ -328,13 +410,18 @@ export class Sound implements GameAudio {
       filter.type = 'lowpass'
       filter.Q.value = 0.1
       acoustic = { pos: { x: at.x, y: at.y, z: at.z }, source: voice, pan: spatial, filter, pitch }
-      this.spatialize(acoustic, now)
+      this.spatialize(acoustic, now, true)
+      delay = Math.min(0.8, this.ear.distance / soundSpeed)
       voice.connect(filter).connect(spatial).connect(vol)
     } else if (pan) {
       const stereo = ctx.createStereoPanner()
       stereo.pan.value = pan
       voice.connect(stereo).connect(vol)
     } else voice.connect(vol)
+    if (effect === 'collapse' || effect === 'oil' || effect === 'shock') {
+      const strength = at ? smooth(275, 26, this.ear.distance) : 1
+      this.duck = Math.max(this.duck, strength * 0.48)
+    }
     m.voices.set(voice, acoustic)
     voice.onended = () => {
       m.voices.delete(voice)
@@ -343,26 +430,29 @@ export class Sound implements GameAudio {
       acoustic?.pan.disconnect()
       acoustic?.filter.disconnect()
     }
-    voice.start()
+    voice.start(now + delay)
   }
 
-  private spatialize(a: Acoustic, now: number) {
-    // World axes match Flight.forward. Keep the Web Audio listener at its
-    // default origin and rotate the relative vector into ear space.
-    const dx = a.pos.x - this.ear.x,
-      dy = a.pos.y - this.ear.y,
-      dz = a.pos.z - this.ear.z
-    const c = Math.cos(this.yaw),
-      s = Math.sin(this.yaw)
-    const x = c * dx - s * dz,
-      z = s * dx + c * dz
-    const d = Math.hypot(dx, dy, dz)
-    a.pan.positionX.value = x
-    a.pan.positionY.value = dy
-    a.pan.positionZ.value = d < 0.1 ? -1 : z
-    const approach = (-this.speed * z) / Math.max(1, d)
-    fade(a.source.playbackRate, a.pitch * clamp(1 + approach / 343, 0.74, 1.26), now, 0.028)
-    fade(a.filter.frequency, (16400 / (1 + d / 118)) * (z > 0 ? 0.73 : 1), now)
+  private spatialize(a: Acoustic, now: number, start = false) {
+    const ear = this.ear
+    ear.locate(a.pos)
+    const rate = a.pitch * ear.doppler
+    const cutoff = (16400 / (1 + ear.distance / 118)) * (ear.z > 0 ? 0.73 : 1)
+    if (start) {
+      // Start at the right timbre. A ramp from the default 350 Hz cutoff
+      // would swallow the first milliseconds of a nearby fracture.
+      a.pan.positionX.value = ear.x
+      a.pan.positionY.value = ear.y
+      a.pan.positionZ.value = ear.z
+      a.source.playbackRate.value = rate
+      a.filter.frequency.value = cutoff
+    } else {
+      fade(a.pan.positionX, ear.x, now, 0.012)
+      fade(a.pan.positionY, ear.y, now, 0.012)
+      fade(a.pan.positionZ, ear.z, now, 0.012)
+      fade(a.source.playbackRate, rate, now, 0.028)
+      fade(a.filter.frequency, cutoff, now)
+    }
   }
 
   update(
@@ -384,63 +474,162 @@ export class Sound implements GameAudio {
     if (this.paused !== paused) {
       this.paused = paused
       fade(m.effects.gain, paused ? 0 : 1, now, 0.031)
-      this.previous = null
+      if (paused) this.exhale(m, now, null)
     }
     if (paused || document.hidden || m.ctx.state !== 'running') return
-    const turn = Math.sin(yaw - this.yaw) / Math.max(dt, 0.005)
+    const turn = dt > 0 ? Math.sin(yaw - this.yaw) / Math.max(dt, 0.005) : 0
     this.yaw = yaw
-    this.speed = speed
-    this.ear.x = pos.x
-    this.ear.y = pos.y
-    this.ear.z = pos.z
+    this.ear.face(pos, dt, yaw, pitch, this.bank * (rider ? 0.17 : 0.115))
     for (const v of m.voices.values()) if (v) this.spatialize(v, now)
-
-    const headwind = Math.cos(yaw)
-    const rush = clamp((Math.abs(speed) + headwind * 11) / 110)
-    const gust = 1 + 0.18 * Math.sin(now * 1.3) + 0.14 * Math.sin(now * 2.61)
-    const air = (0.17 + (flying ? 0.1 : 0) + 0.7 * rush + 0.39 * storm) * gust
-    m.gust.change(now, air * 0.56, 195 + 270 * air)
-    m.sand.change(now, air * 0.132, 1010 + rush * 890 + 167 * gust)
-    m.howl.change(now, air * 0.42, 332 + 34 * gust + 120 * rush)
-    const wave = (0.5 + 0.5 * Math.sin(now * 1.08 + 0.43 * Math.cos(now * 0.63))) ** 2
-    const shore = smooth(74, 3, pos.y) * Math.max(smooth(780, 1090, pos.x), smooth(1150, 1440, pos.z))
-    m.surf.change(now, shore * (0.11 + 0.34 * wave), 670 + 1540 * wave, 0.18)
-    const [x, z, y] = sites.yanardag
-    const fires = smooth(153, 27, Math.hypot(pos.x - x, pos.y - y, pos.z - z))
-    m.embers.change(now, fires * (0.51 + Math.sin(now * 22.6) * 0.11), 217)
-    if (fires > 0.1 && now >= this.nextSpark && !beam) {
-      this.nextSpark = now + 0.31 + 0.23 * this.random()
-      this.emit('crack', { x: x + this.random() * 33, y, z }, fires)
+    if (dt === 0) {
+      this.phase = wingPhase ?? this.phase
+      return
     }
-    // Room intensity rises in the rockier west, and fades over open water.
-    fade(m.room.gain, 0.09 + 0.21 * smooth(900, -930, pos.x), now, 0.48)
+
+    const map = smooth(0, 1, this.map)
+    this.duck *= Math.exp(-dt * 2.8)
+    this.strain += (Math.abs(turn) - this.strain) * (1 - Math.exp(-dt * 8))
+    fade(m.effects.gain, 1 - 0.73 * map, now, 0.078)
+    this.wind(m, now, speed, storm, flying, map, !!beam)
+    this.fireside(m, now, map)
+    this.exhale(m, now, beam)
 
     const old = this.phase
-    this.phase = wingPhase ?? old + dt * (3.91 - 1.11 * smooth(44, 96, speed) + 0.66 * Math.max(0, pitch))
-    if (flying && Math.floor((old - 2.43) / tau) !== Math.floor((this.phase - 2.43) / tau)) {
-      const stroke = (1 - 0.88 * smooth(44, 96, speed)) * (1 + headwind * 0.22)
-      this.emit('wing', undefined, stroke, 0.1 * this.random())
+    const glide = smooth(44, 96, speed)
+    this.phase = wingPhase ?? old + dt * (3.91 - 1.11 * glide + 0.66 * Math.max(0, pitch))
+    if ((flying || this.companion) && !map) {
+      const load = 1 + Math.cos(yaw) * 0.15 + Math.max(0, pitch) * 0.23 + storm * 0.11
+      const stroke = (1 - 0.89 * glide) * load
+      if (crossesPhase(old, this.phase, 2.43)) {
+        this.wingLean = clamp(this.bank * 0.6 + this.random() * 0.12, -0.46, 0.46)
+        this.emit('wing', this.companion, stroke, this.wingLean)
+      }
+      if (crossesPhase(old, this.phase, 3.49))
+        this.emit('membrane', this.companion, stroke * (rider ? 1.19 : 1), -this.wingLean * 1.84)
     }
-    this.strain += (Math.abs(turn) - this.strain) * (1 - Math.exp(-dt * 8))
-    if (rider && this.strain > 0.45 && now >= this.nextCreak) {
+    if (rider && !this.companion && !map && this.strain > 0.45 && now >= this.nextCreak) {
       this.nextCreak = now + 0.49 + 0.21 * this.random()
       this.emit('reins', undefined, clamp(this.strain * 0.8), -Math.sign(turn) * 0.5)
     }
+  }
 
+  private wind(
+    m: Mixer,
+    now: number,
+    speed: number,
+    storm: number,
+    flying: boolean,
+    map: number,
+    firing: boolean,
+  ) {
+    const pos = this.ear.pos
+    const height = smooth(48, 1830, pos.y)
+    const ground = this.ground(pos.x, pos.z)
+    const clearance = Number.isFinite(this.clearance) ? this.clearance : pos.y - Math.max(0, ground)
+    const skim = smooth(18, 3, clearance)
+    const water = ground < 0 && pos.y - clearance < 0.6 && !this.iceAt?.(pos.x, pos.z)
+    const cross = Math.sin(this.yaw)
+    const head = Math.cos(this.yaw)
+    // Match the north wind in Flight. A tailwind pushes up ground speed but
+    // reduces the air rushing past the rider at the same speed.
+    const khazri = (70 + 29 * storm) / 3.6
+    const rush = clamp(Math.hypot(speed + head * khazri, cross * khazri) / 120)
+    const gust = 1 + 0.16 * Math.sin(now * 1.3) + 0.11 * Math.sin(now * 2.61 + 2 * cross)
+    const flow = 0.09 + (flying ? 0.08 : 0) + 0.76 * rush + 0.37 * storm + 0.14 * height
+    // The noise broadens while climbing through the clouds and settles at the atlas.
+    const sweep = Math.sin(Math.PI * map)
+    const air = ((1 - map) * flow + 0.32 * map + 0.53 * sweep) * gust
+    const shelter = !flying ? smooth(0.08, 2.73, ground - pos.y) * (1 - map) : 0
+    const breeze = (1 - 0.92 * shelter) * air * (1 - this.duck) * (firing ? 0.71 : 1)
+    const pan = (cross * (0.26 + 0.34 * storm) - this.bank * 0.56) * (1 - map)
+    m.gust.change(now, breeze * 0.57, 178 + 279 * air, 0.08, pan * 0.5 - 0.2)
+    m.sand.change(now, breeze * 0.132, 965 + 1080 * rush + 1120 * sweep, 0.07, pan * 0.61 + 0.26)
+    m.howl.change(now, breeze * 0.44, 289 + 37 * gust + 123 * rush + 170 * height + 244 * map, 0.14, pan)
+    const wave = (0.5 + 0.5 * Math.sin(now * 1.08 + 0.43 * Math.cos(now * 0.63))) ** 2
+    const surf = surfLevel(pos, ground) * (1 - map)
+    let beach = 0
+    if (surf > 0) {
+      // Compare the actual coastline on each side of the listener.
+      const left = coastline(pos.x - 26 * head, pos.z + 26 * cross)
+      const right = coastline(pos.x + 26 * head, pos.z - 26 * cross)
+      beach = clamp((left - right) / 68, -0.72, 0.72)
+    }
+    const spring = shelter * (0.215 + 0.022 * Math.sin(now * 6.14) + 0.019 * Math.sin(now * 12.67))
+    m.surf.change(
+      now,
+      surf * (0.15 + 0.33 * wave) + spring,
+      670 + 1540 * wave + 1420 * shelter,
+      0.18,
+      beach + 0.12 * cross * shelter,
+    )
+    const wake = flying ? (1 - map) * skim * smooth(28, 109, Math.abs(speed)) : 0
+    m.wake.change(
+      now,
+      wake * (water ? 0.24 : 0.18) * gust + spring * 0.47,
+      water ? 2870 + 680 * wave : 880 + 950 * rush,
+      0.055,
+      -pan,
+    )
+    const wall = smooth(0.3, 8, pos.y - clearance - Math.max(0, ground))
+    const reflection = water ? 0.025 : 0.11 + 0.14 * skim + 0.12 * wall
+    fade(m.room.gain, 0.045 + 0.31 * shelter + reflection * (1 - height) * (1 - map), now, 0.28)
+  }
+
+  private fireside(m: Mixer, now: number, map: number) {
+    const ear = this.ear
+    const source = map < 1 && nearbyFire(ear.pos, this.fires)
+    if (!source) {
+      m.embers.change(now, 0, 190)
+      return
+    }
+    ear.locate(source.pos)
+    const heat = fireLevel(ear.distance, source.height) * (1 - map)
+    const flutter = 1 + Math.sin(now * 22.6) * 0.16 + Math.sin(now * 9.72) * 0.12
+    fade(m.hearth.positionX, ear.x, now, 0.038)
+    fade(m.hearth.positionY, ear.y, now, 0.038)
+    fade(m.hearth.positionZ, ear.z, now, 0.038)
+    m.embers.change(now, heat * 0.66 * flutter, (214 + 139 * heat) * flutter)
+    if (heat > 0.06 && now >= this.nextSpark) {
+      this.nextSpark = now + (0.38 + 0.22 * this.random()) / (0.41 + heat)
+      this.emit('crack', source.pos, heat * 1.31)
+    }
+  }
+
+  private exhale(m: Mixer, now: number, beam: 'fire' | 'ice' | null) {
     const fire = beam === 'fire',
       ice = beam === 'ice'
-    const flutter = 1 + Math.sin(now * 17.1) * 0.11 + Math.sin(now * 39.41) * 0.09
-    m.flame.change(now, fire ? 0.89 * flutter : 0, 275 * flutter, 0.029)
-    m.frost.change(now, ice ? 0.53 * flutter : 0, 3600 * flutter, 0.035)
-    m.breath.change(now, beam ? 0.29 : 0, fire ? 960 : 1800, 0.034)
+    const jet = beam && this.jet
+    const power = jet?.power ? 1.19 : 1
+    let pan = 0
+    if (jet) {
+      this.ear.locate(jet.from)
+      pan = clamp(this.ear.x / Math.max(5, this.ear.distance), -0.58, 0.58)
+    }
+    const flutter =
+      1 + Math.sin(now * 16.1) * 0.118 + Math.sin(now * 29.5) * 0.063 + Math.sin(now * 6.2) * 0.047
+    const level = power * flutter
+    m.throat.change(now, fire ? level * 1.39 : 0, 96 * flutter, 0.034, pan * 0.36)
+    m.flame.change(now, fire ? 0.89 * level : 0, 297 * flutter, 0.029, pan - 0.09)
+    m.frost.change(now, ice ? 0.53 * level : 0, 3600 * flutter, 0.035, pan - 0.11)
+    m.breath.change(now, beam ? 0.29 * level : 0, fire ? 960 : 1800, 0.034, pan + 0.13)
     if (beam && beam !== this.previous) {
-      this.emit(beam)
+      this.emit(beam, undefined, power, pan)
       this.nextCrack = now + 0.13
     }
     if (beam && now > this.nextCrack) {
-      this.nextCrack = now + 0.156 + this.random() * 0.09
-      this.emit(ice ? 'shard' : 'crack', undefined, 0.79 + 0.2 * this.random(), 0.32 * this.random())
+      this.nextCrack = now + 0.184 + this.random() * 0.081
+      this.emit(ice ? 'shard' : 'crack', undefined, 0.63 + 0.17 * this.random(), pan + 0.28 * this.random())
     }
+    // Keep the throat at the player. A separate world-space voice at the
+    // impact continues ringing at the struck surface as the aim moves on.
+    if (jet?.hit && (!this.contact || beam !== this.previous || now >= this.nextImpact)) {
+      const p = jet.to
+      const water = p.y < 0.6 && this.ground(p.x, p.z) < 0
+      const effect = ice ? 'shard' : water ? 'steam' : 'impact'
+      this.emit(effect, p, power * (ice ? 2.2 : 0.86))
+      this.nextImpact = now + (effect === 'steam' ? 0.95 : 0.29) + this.random() * 0.075
+    }
+    this.contact = !!jet?.hit
     this.previous = beam
   }
 }

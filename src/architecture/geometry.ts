@@ -13,6 +13,18 @@ export const ASH: Finish = ['ashlar', 0xcabdaa]
 export const PALE: Finish = ['smooth', 0xfbeccc]
 export const WALNUT: Finish = ['oak', 0xbaab98]
 
+// Keep the original finish recipes, including the colour used by both flat
+// roof builders. Their UVs select a different coating in the shared atlas.
+function surface(finish: Finish): Trim {
+  if (typeof finish === 'string') return finish
+  const tint = typeof finish === 'number' ? finish : finish[1]
+  if (typeof finish !== 'number' && finish[0] !== 'smooth') return finish[0]
+  if (tint === GOLD) return 'gold'
+  if (tint === IRON) return 'iron'
+  if (tint === 0x5d5145) return 'pitch'
+  return 'smooth'
+}
+
 const colors = new Map<number, THREE.Color>()
 function color(value: number) {
   let linear = colors.get(value)
@@ -42,6 +54,7 @@ export class Mason {
   private c: number[] = []
   private uv: number[] = []
   private indices: number[] = []
+  private turnedNormals: number[] = []
   private ox = 0
   private oz = 0
   private oy = 0
@@ -94,12 +107,8 @@ export class Mason {
     bottom = 0.83,
     top = 1,
   ) {
-    const [trim, tint] =
-      typeof finish === 'number'
-        ? ['smooth' as const, finish]
-        : typeof finish === 'string'
-          ? [finish, 0xffffff]
-          : finish
+    const trim = surface(finish)
+    const tint = typeof finish === 'number' ? finish : typeof finish === 'string' ? 0xffffff : finish[1]
     const [px, py, pw, ph, mw, mh] = trims[trim]
     if (!uv) {
       const w = length(a, b)
@@ -158,7 +167,17 @@ export class Mason {
         }
         return
       }
-      uv = [0, 0, Math.min(w / mw, 1), Math.min(h / mh, 1)]
+      const span = Math.min(w / mw, 1)
+      let offset = 0
+      if (trim === 'ashlar' && span < 1) {
+        // Avoid repeating the same chip on every merlon. Shift horizontally
+        // only, keeping the original 48 px courses aligned with the fire mask.
+        const x = this.ox + a[0] * this.cos + a[2] * this.sin
+        const z = this.oz + a[2] * this.cos - a[0] * this.sin
+        const phase = x * 0.618 + z * 0.414
+        offset = (phase - Math.floor(phase)) * (1 - span)
+      }
+      uv = [offset, 0, offset + span, Math.min(h / mh, 1)]
     }
     const [u0, v0, u1, v1] = uv
     const corners: UVQuad = uv.length === 8 ? uv : [u0, v0, u1, v0, u1, v1, u0, v1]
@@ -224,8 +243,9 @@ export class Mason {
     n = 16,
     cap = true,
     phase = 0,
+    polished = false,
   ) {
-    const trim = typeof finish === 'number' ? 'smooth' : typeof finish === 'string' ? finish : finish[0]
+    const trim = surface(finish)
     const [, , , , mw, mh] = trims[trim]
     const maxR = Math.max(...profile.map(([r]) => r))
     const width = maxR * TAU
@@ -252,6 +272,7 @@ export class Mason {
           c = ring(i + 1, j + 1)
         const d = profile[j + 1][0] ? ring(i, j + 1) : c
         const shade = h > 5 ? 0.48 : 0.24
+        const firstPoint = this.p.length / 3
         this.face(
           a,
           b,
@@ -262,6 +283,25 @@ export class Mason {
           1 - shade * (1 - low),
           1 - shade * (1 - high),
         )
+        // Continuous profile normals across duplicated UVs. Leave caps,
+        // masonry blocks and sharp ridges on ordinary flat face normals.
+        if (polished && this.p.length / 3 - firstPoint === 4) {
+          for (let corner = 0; corner < 4; corner++) {
+            const k = corner < 2 ? j : j + 1
+            const [r0, y0] = profile[Math.max(0, k - 1)]
+            const [r1, y1] = profile[Math.min(last, k + 1)]
+            const slope = Math.atan2(r0 - r1, y1 - y0)
+            const theta = phase + (TAU * (i + Number(corner === 1 || corner === 2))) / n
+            const nx = Math.sin(theta) * Math.cos(slope),
+              nz = Math.cos(theta) * Math.cos(slope)
+            this.turnedNormals.push(
+              firstPoint + corner,
+              nx * this.cos + nz * this.sin,
+              Math.sin(slope),
+              nz * this.cos - nx * this.sin,
+            )
+          }
+        }
       }
       if (cap) {
         const top: Finish = finish === PALE && maxR > 6 ? 'ashlar' : finish
@@ -345,6 +385,10 @@ export class Mason {
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2))
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3))
     geometry.computeVertexNormals()
+    const normal = geometry.getAttribute('normal')
+    const values = this.turnedNormals
+    for (let k = 0; k < values.length; k += 4)
+      normal.setXYZ(values[k], values[k + 1], values[k + 2], values[k + 3])
     geometry.computeBoundingSphere()
     const mesh = new THREE.Mesh(geometry, masonryMaterial(this.near))
     mesh.castShadow = !this.far

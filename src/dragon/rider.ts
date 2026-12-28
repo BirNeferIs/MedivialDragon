@@ -1,7 +1,10 @@
+import { Gait, shinLength, thighLength } from './gait'
 import * as THREE from 'three/webgpu'
 import { Surface, sides, vec, type XYZ } from './sculpt'
 import type { Joint, Pose } from './rig'
 import { Rein } from './reins'
+import type { Spine } from './spine'
+import { hem } from './tissue'
 
 const suit = () => ({
   steel: new Surface(),
@@ -249,6 +252,7 @@ function cloak(finish: Finish) {
   }
   const group = assemble('Crimson cloak', b, finish)
   group.position.set(0, 0.551, 0.114)
+  for (const trim of group.children) hem(trim as THREE.Mesh)
   return group
 }
 
@@ -324,7 +328,8 @@ function arm(s: number, foot: boolean, finish: Finish) {
   }
   b.gold.oval([s * 0.072, 0.003, -0.019], [0.133, 0.039, 0.156], 0, 0.926, [0, 0, s * 0.294])
   b.steel.oval(elbow, [0.098, 0.104, 0.107], 0, 0.83)
-  b.steel.sweep(
+  const lower = foot ? b : suit()
+  lower.steel.sweep(
     [
       [...elbow, 0.096],
       [hand[0] * 0.61 + elbow[0] * 0.39, -0.244, hand[2] * 0.531, 0.087],
@@ -333,20 +338,113 @@ function arm(s: number, foot: boolean, finish: Finish) {
     0,
     { sides: 11 },
   )
-  b.leather.oval(hand, [0.076, 0.064, 0.086], 0)
-  if (s === 1) addBow(b, hand)
+  lower.leather.oval(hand, [0.076, 0.064, 0.086], 0)
+  if (s === 1) addBow(lower, hand)
   const group = assemble(s === 1 ? 'Bow arm' : 'Rein arm', b, finish)
   group.position.set(0.183 * s, 0.482, 0)
   const anchor = new THREE.Object3D()
   anchor.position.set(...hand)
-  group.add(anchor)
-  return { group, anchor, s }
+  anchor.name = 'Grip ' + s
+  const pivot = new THREE.Group()
+  if (foot) group.add(anchor)
+  else {
+    pivot.name = 'Elbow pivot ' + s
+    pivot.position.set(...elbow)
+    const gauntlet = assemble('Vambrace ' + s, lower, finish)
+    gauntlet.position.copy(pivot.position).negate()
+    gauntlet.add(anchor)
+    pivot.add(gauntlet)
+    group.add(pivot)
+  }
+  return { group, anchor, s, pivot }
 }
 
-function leg(s: number, foot: boolean, finish: Finish) {
+function articulatedLeg(s: number, finish: Finish) {
+  const upper = suit(),
+    lower = suit(),
+    shoe = suit()
+  upper.leather.sweep(
+    [
+      [0, 0, 0, 0.136],
+      [0, -thighLength, 0, 0.106],
+    ],
+    0,
+  )
+  upper.steel.sweep(
+    [
+      [0, -0.041, -0.058, 0.135],
+      [0, -0.185, -0.034, 0.142],
+      [0, -thighLength, -0.018, 0.099],
+    ],
+    0,
+    { sides: 16 },
+  )
+  upper.steel.oval([0, -thighLength, -0.023], [0.128, 0.122, 0.141], 0, 0.74)
+  upper.gold.oval([0, -thighLength, -0.155], [0.04, 0.04, 0.014], 0)
+  lower.leather.sweep(
+    [
+      [0, 0, 0, 0.095],
+      [0, -0.18, 0.018, 0.113],
+      [0, -shinLength, 0, 0.078],
+    ],
+    0,
+  )
+  lower.steel.sweep(
+    [
+      [0, -0.042, -0.028, 0.094],
+      [0, -0.161, -0.042, 0.103],
+      [0, -0.357, -0.028, 0.081],
+      [0, -0.41, -0.016, 0.072],
+    ],
+    0,
+    { sides: 14 },
+  )
+  for (const h of [0.08, 0.34]) {
+    const r = h < 0.2 ? 0.117 : 0.089
+    lower.leather.sweep(
+      [
+        [0, -h, -0.021, r],
+        [0, -h - 0.032, -0.021, r],
+      ],
+      0,
+    )
+    lower.gold.oval([s * r, -h - 0.016, -0.013], [0.013, 0.021, 0.029], 0)
+  }
+  shoe.leather.oval([0, 0.025, 0.007], [0.089, 0.129, 0.107], 0, 0.78)
+  shoe.leather.oval([0, -0.029, -0.075], [0.099, 0.079, 0.174], 0, 0.81)
+  shoe.dark.sweep(
+    [
+      [0, -0.079, 0.066, 0.061],
+      [0, -0.079, -0.068, 0.1],
+      [0, -0.079, -0.193, 0.084],
+      [0, -0.079, -0.237, 0.036],
+    ],
+    0,
+    { sides: 14 },
+  )
+  const sole = assemble('Boot', shoe, finish)
+  // Flatten only the tread, keeping the ankle joint at the origin.
+  for (const mesh of sole.children)
+    if (mesh instanceof THREE.Mesh && mesh.material === finish.dark) {
+      const pos = mesh.geometry.getAttribute('position')
+      for (let i = 0; i < pos.count; i++) pos.setY(i, -0.084 + (pos.getY(i) + 0.079) * 0.31)
+      mesh.geometry.computeVertexNormals()
+      mesh.geometry.computeBoundingSphere()
+    }
+  const thigh = assemble('Cuisses', upper, finish),
+    knee = assemble('Greaves', lower, finish)
+  thigh.position.x = s * 0.149
+  knee.position.y = -thighLength
+  sole.position.y = -shinLength
+  thigh.add(knee)
+  knee.add(sole)
+  return { thigh, knee, sole, s }
+}
+
+function leg(s: number, finish: Finish) {
   const b = suit()
-  const knee: XYZ = foot ? [s * 0.073, -0.442, -0.06] : [s * 0.39, -0.176, -0.338]
-  const ankle: XYZ = foot ? [s * 0.116, -0.853, 0.016] : [s * 0.681, -0.55, -0.082]
+  const knee: XYZ = [s * 0.39, -0.176, -0.338]
+  const ankle: XYZ = [s * 0.681, -0.55, -0.082]
   b.leather.sweep(
     [
       [0, 0, 0, 0.14],
@@ -383,13 +481,21 @@ function warrior(foot: boolean, finish: Finish) {
   const root = new THREE.Group()
   const body = torso(finish)
   const cape = cloak(finish)
-  const legs = sides.map(s => leg(s, foot, finish))
+  const legs = foot ? sides.map(s => articulatedLeg(s, finish)) : []
   const arms = sides.map(s => arm(s, foot, finish))
   root.name = foot ? 'Dismounted knight' : 'Rider'
   root.add(body)
-  body.add(cape, ...legs, ...arms.map(a => a.group))
+  body.add(cape, ...arms.map(a => a.group))
   body.position.y = foot ? 0.97 : 1.246
   body.position.z = foot ? 0 : -1.409
+  if (foot) root.add(...legs.map(l => l.thigh))
+  else {
+    const seat = new THREE.Group()
+    seat.name = 'Braced in stirrups'
+    seat.position.copy(body.position)
+    seat.add(...sides.map(s => leg(s, finish)))
+    root.add(seat)
+  }
   return { root, body, cape, legs, arms }
 }
 
@@ -403,7 +509,7 @@ export class Rider {
   private readonly handPos = vec()
 
   constructor(
-    private readonly root: THREE.Group,
+    private readonly root: THREE.Object3D,
     head: Joint,
     patina: THREE.MeshStandardMaterial,
   ) {
@@ -432,6 +538,7 @@ export class Rider {
     const rope = new THREE.MeshStandardMaterial({ color: 0x9d6e43, roughness: 0.74, vertexColors: true })
     this.reins = sides.map((s, i) => {
       const anchor = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.035, 8, 18), materials.gold)
+      anchor.name = 'Bridle ring ' + s
       anchor.position.set(s * 0.643, 0.617, 0.039)
       anchor.rotation.y = s * 1.17
       head.add(anchor)
@@ -443,37 +550,83 @@ export class Rider {
     for (const { anchor, strand } of this.reins) anchor.visible = strand.mesh.visible = false
   }
 
-  update(dt: number, { time, rider, walking, shot, speed, bank, phase, strength }: Pose) {
+  readonly gait = new Gait()
+  private lean = 0
+  private breeze = 0
+
+  update(
+    dt: number,
+    { time, rider, walking, shot, speed, bank, phase, strength, wind = 0, pitch, reset }: Pose,
+    spine: Spine,
+  ) {
     const riding = rider && !walking
     this.saddle.visible = this.mounted.root.visible = riding
     for (const { anchor, strand } of this.reins) {
       anchor.visible = strand.mesh.visible = riding
-      if (!riding) strand.reset()
+      if (!riding || reset) strand.reset()
     }
     if (walking) {
       const { legs, body, cape, arms } = this.onFoot
-      const stride = Math.min(1, Math.abs(speed) / 4)
-      const walk = Math.sin(time * 8.6) * stride
-      legs[0].rotation.x = 0.547 * walk
-      legs[1].rotation.x = -0.547 * walk
-      body.rotation.y = 0.11 * walk
-      body.position.y = 0.97 + 0.043 * Math.abs(walk)
-      cape.rotation.x = -0.14 - 0.231 * stride
-      for (const arm of arms) arm.group.rotation.x = 0.172 * shot + arm.s * walk * 0.131
+      const gait = this.gait
+      gait.advance(dt, speed, reset)
+      for (const { thigh, knee, sole, s } of legs) {
+        const pose = gait.leg(s)
+        thigh.position.y = gait.hip
+        thigh.rotation.x = pose.thigh
+        knee.rotation.x = pose.knee
+        sole.rotation.x = pose.ankle
+      }
+      body.rotation.set(-gait.lean, 0.135 * gait.swing, 0.038 * gait.swing, 'YXZ')
+      body.position.y = gait.hip + 0.006 * Math.sin(time * 2.21)
+      cape.rotation.set(
+        -0.142 - gait.lean - 0.012 * Math.abs(speed) + 0.027 * Math.sin(time * 6.3),
+        0,
+        -0.068 * gait.swing,
+      )
+      for (const arm of arms) arm.group.rotation.x = 0.172 * shot + arm.s * gait.swing * 0.227
     }
     if (!riding) return
     const { body, cape, arms } = this.mounted
     const bob = Math.sin(phase - 0.7) * strength
-    body.rotation.set(-0.115 - 0.11 * Math.min(1, speed / 80) + 0.038 * bob, -0.17 * bank, -0.301 * bank)
-    cape.rotation.x = -0.29 - 0.414 * Math.min(1, speed / 88) + 0.083 * Math.sin(time * 5.4)
-    for (const { group, s } of arms)
-      group.rotation.set(s === 1 ? shot * 0.335 : 0.017 * bob, bank * 0.176, 0.154 * bank)
+    const steer = THREE.MathUtils.clamp(bank * 0.74 + spine.steer * 0.71, -1, 1)
+    const rush = THREE.MathUtils.smoothstep(Math.abs(speed), 4, 100)
+    this.lean = reset ? steer : THREE.MathUtils.damp(this.lean, steer, 8.5, dt)
+    this.breeze = reset ? time * 5 : this.breeze + dt * (5 + 13 * rush + 3 * wind)
+    body.rotation.set(
+      -0.104 - 0.224 * rush + 0.044 * bob - 0.19 * pitch,
+      0.222 * spine.steer,
+      -0.33 * this.lean - 0.21 * bank,
+    )
+    body.position.x = 0.052 * this.lean
+    body.position.y = 1.246 + 0.025 * bob + 0.047 * Math.abs(this.lean)
+    cape.rotation.set(
+      -0.23 - 0.525 * rush - 0.105 * wind + 0.05 * Math.sin(this.breeze),
+      -0.26 * this.lean,
+      -0.139 * bank,
+    )
+    const flutter = 0.26 + 0.52 * rush + 0.2 * wind + 0.157 * strength
+    for (const trim of cape.children) {
+      const shape = (trim as THREE.Mesh).morphTargetInfluences!
+      shape[0] = flutter * Math.cos(this.breeze)
+      shape[1] = flutter * Math.sin(this.breeze)
+    }
+    for (const { group, pivot, s } of arms) {
+      const pull = Math.max(0, -s * steer)
+      const extend = Math.max(0, s * steer)
+      group.rotation.set(
+        (s === 1 ? shot * 0.31 : 0) + 0.042 * bob - 0.255 * pull + 0.083 * extend,
+        0.112 * steer,
+        0.161 * bank,
+      )
+      pivot.rotation.x = 0.57 * pull - 0.155 * extend + 0.063 * bob + 0.071 * strength
+      pivot.rotation.y = 0.165 * steer
+    }
     this.root.updateWorldMatrix(true, true)
     this.local.copy(this.root.matrixWorld).invert()
     for (const { anchor, strand, hand } of this.reins) {
       this.ringPos.setFromMatrixPosition(anchor.matrixWorld).applyMatrix4(this.local)
       this.handPos.setFromMatrixPosition(hand.matrixWorld).applyMatrix4(this.local)
-      strand.update(dt, time, speed, bank, this.handPos, this.ringPos)
+      strand.update(dt, time, speed, steer, this.handPos, this.ringPos, spine.path, wind)
     }
   }
 }
