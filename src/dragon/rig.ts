@@ -1,0 +1,56 @@
+import * as THREE from 'three/webgpu'
+import { vec, type XYZ } from './sculpt'
+
+export interface DragonState {
+  time: number
+  ice: boolean
+  rider: boolean
+  bank: number
+  pitch: number
+  speed: number
+  /** Current distance from the keel to the ground, in metres. */
+  clearance?: number
+  grounded: boolean
+  breathing: boolean
+  attack: number
+  shot: number
+  walking: boolean
+}
+
+export interface Pose extends DragonState {
+  phase: number
+  ground: number
+  breath: number
+  strength: number
+}
+
+export class Joint extends THREE.Bone {
+  readonly rest: THREE.Vector3
+
+  constructor(
+    readonly slot: number,
+    label: string,
+    point: XYZ,
+    parent?: Joint,
+  ) {
+    super()
+    this.name = label
+    this.rest = vec(...point)
+    this.position.copy(this.rest)
+    if (parent) {
+      this.position.sub(parent.rest)
+      parent.add(this)
+    }
+  }
+}
+
+export class Rig {
+  readonly bones: Joint[] = []
+  readonly body = this.bone('Keel', [0, 0, 0])
+
+  bone(label: string, point: XYZ, parent?: Joint) {
+    const b = new Joint(this.bones.length, label, point, parent)
+    this.bones.push(b)
+    return b
+  }
+}

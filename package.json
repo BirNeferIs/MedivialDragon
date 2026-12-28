@@ -1,0 +1,37 @@
+{
+  "name": "ignis-glacies-absheron",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "format": "prettier --write src tools tests vite.config.ts tsconfig.json package.json index.html",
+    "format:check": "prettier --check src tools tests vite.config.ts tsconfig.json package.json index.html",
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build && npm run portable",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "tsx --test tests/*.test.ts",
+    "test:menu": "node tools/check-menu.mjs",
+    "test:portable": "node tools/check-portable.mjs",
+    "test:browser": "node tools/check-browser.mjs",
+    "benchmark": "node tools/benchmark.mjs",
+    "architecture": "node tools/architecture.mjs",
+    "portable": "node tools/portable.mjs",
+    "verify": "npm run format:check && npm test && npm run build && npm run test:menu && npm run test:browser && npm run test:browser -- --webgl && npm run test:portable"
+  },
+  "dependencies": {
+    "@fontsource/cinzel": "^5.2.0",
+    "@fontsource/noto-sans": "^5.2.0",
+    "@fontsource/noto-serif": "^5.2.0",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.188.0",
+    "esbuild": "0.28.2",
+    "playwright": "^1.56.0",
+    "prettier": "3.6.2",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8"
+  }
+}
